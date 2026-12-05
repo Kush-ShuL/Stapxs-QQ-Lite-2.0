@@ -24,9 +24,8 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import MsgBody from './MsgBody.vue'
 import { i18n } from '@renderer/main'
 import { useQuotedMessagesStore } from '@renderer/state/quotedMessages'
-import { useChatStore } from '@renderer/state/chat'
 import { getMsgRawTxt } from '@renderer/function/utils/msgUtil'
-import { quotePreviewMessage } from '@renderer/function/utils/quotedMessage'
+import { findQuotedMessage, quotePreviewMessage } from '@renderer/function/utils/quotedMessage'
 import { getTrueLang, getViewTime } from '@renderer/function/utils/systemUtil'
 
 defineOptions({ name: 'QuotePreview' })
@@ -35,17 +34,20 @@ const props = defineProps<{
     sourceId: string | number
     isMe: boolean
     remote: boolean
+    contextMessages?: any[]
 }>()
-const emit = defineEmits<{ scrollToMsg: [id: string] }>()
+const emit = defineEmits<{ scrollToMsg: [id: string, message?: any] }>()
 const $t = i18n.global.t
 const quotes = useQuotedMessagesStore()
-const chatStore = useChatStore()
 const preview = ref<HTMLElement | null>(null)
 const visible = ref(false)
 const state = computed(() => props.remote ? quotes.entry(props.messageId) : undefined)
-const original = computed(() => state.value?.message ??
-    chatStore.messageList.find(message => String(message.message_id) === String(props.messageId) &&
-        Array.isArray(message.message) && message.sender))
+const original = computed(() => {
+    if (state.value?.message?.revoke) return state.value.message
+    const match = findQuotedMessage(props.contextMessages ?? [], props.messageId)
+    if (match?.notice_type?.includes('recall')) return { ...match, revoke: true }
+    return match?.sender && Array.isArray(match.message) ? match : state.value?.message
+})
 const body = computed(() => quotePreviewMessage(original.value))
 const label = computed(() => [$t('跳转到引用消息'), original.value && !original.value.revoke ?getMsgRawTxt(original.value) : ''].filter(Boolean).join(' '))
 const time = computed(() => original.value && !original.value.revoke ?new Intl.DateTimeFormat(getTrueLang(), { month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' })
@@ -59,11 +61,11 @@ function prefetch() {
 }
 
 function activate() {
-    if (props.remote && state.value?.status === 'error') void quotes.load(props.messageId, true)
-    emit('scrollToMsg', 'chat-' + props.messageId)
+    const message = original.value
+    if (!message?.revoke && (message || props.remote)) emit('scrollToMsg', String(message?.message_id ?? props.messageId), message)
 }
 
-watch(() => [props.messageId, quotes.scopeVersion, quotes.canLoad, visible.value], prefetch)
+watch([() => props.messageId, () => quotes.scopeVersion, () => quotes.canLoad, visible, () => Boolean(original.value)], prefetch)
 onMounted(() => {
     if (typeof IntersectionObserver === 'undefined') {
         visible.value = true

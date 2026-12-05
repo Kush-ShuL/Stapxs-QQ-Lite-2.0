@@ -26,7 +26,9 @@
                     <!-- 合并转发消息忽略是不是自己的判定 -->
                     <MsgBody
                         :data="msgIndex"
+                        :id-prefix="'forward-msg-'" :context-messages="nowData.messageList"
                         :type="'merge'"
+                        @scroll-to-msg="focusForwardMessage"
                         :image-list-header="mergeImgHead" />
                 </template>
             </TransitionGroup>
@@ -51,6 +53,9 @@
     defineOptions({ name: 'MergePan' })
 
     const $t = i18n.global.t
+    function focusForwardMessage(id: string) {
+        document.getElementById('forward-msg-' + id)?.scrollIntoView({ block: 'nearest' })
+    }
 
     const chatStore = useChatStore()
     const settingsStore = useSettingsStore()

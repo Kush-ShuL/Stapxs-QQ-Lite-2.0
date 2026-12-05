@@ -189,10 +189,11 @@
                             </div>
                         </template>
                         <template v-else-if="item.type == 'reply'">
-                            <QuotePreview v-if="type != 'body'" :message-id="item.id"
+                            <QuotePreview v-if="type != 'body'" :message-id="replyTargetId(item)"
+                                :context-messages="contextMessages"
                                 :source-id="data.message_id" :is-me="isMe && type != 'merge'"
                                 :remote="type != 'merge'"
-                                @scroll-to-msg="$emit('scrollToMsg', $event)" />
+                                @scroll-to-msg="(id, message) => $emit('scrollToMsg', id, message)" />
                         </template>
                         <div v-else-if="item.type == 'poke'" v-once :class="showPock()">
                             <font-awesome-icon class="poke-hand" style="margin-right: 5px;" :icon="['fas', 'fa-hand-point-up']" />
@@ -301,6 +302,7 @@
 </template>
 
 <script setup lang="ts">
+import { replyTargetId } from '@renderer/function/utils/quotedMessage'
 import Option from '@renderer/function/option'
 import markdownit from 'markdown-it'
 
@@ -366,6 +368,7 @@ const {
     globalMe,
     imageListHeader,
     idPrefix,
+    contextMessages,
     canReact = false,
     botInteractive = false,
 } = defineProps<{
@@ -375,6 +378,7 @@ const {
     globalMe?: string
     imageListHeader?: Img | undefined
     idPrefix?: string
+    contextMessages?: any[]
     canReact?: boolean
     botInteractive?: boolean
 }>()

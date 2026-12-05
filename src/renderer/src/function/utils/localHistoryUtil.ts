@@ -172,7 +172,7 @@ export function msgToRecord(msg: any): LocalMsgRecord | null {
         chat_type: chatType,
         sender_id: Number(senderId),
         sender_name: senderName,
-        seq: msg.seq_id != null ? Number(msg.seq_id) : null,
+        seq: msg.message_seq != null ? Number(msg.message_seq) : msg.seq_id != null ? Number(msg.seq_id) : null,
         time: Number(msg.time),
         message: messageSerialized,
         raw_message: rawMessage,

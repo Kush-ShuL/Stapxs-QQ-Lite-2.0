@@ -282,11 +282,24 @@ pub fn db_get_message(
     state: State<DbState>, self_id: String, chat_id: i64, chat_type: String, message_id: String,
 ) -> Result<Option<MsgRecord>, String> {
     state.with_conn(|conn| {
-        conn.query_row(
+        let exact = conn.query_row(
             "SELECT message_id, chat_id, chat_type, sender_id, sender_name,
                     seq, time, message, raw_message, revoked
              FROM messages WHERE self_id = ?1 AND chat_id = ?2 AND chat_type = ?3 AND message_id = ?4",
             params![self_id, chat_id, chat_type, message_id], row_to_record,
+        ).optional().map_err(|e| e.to_string())?;
+        if exact.is_some() {
+            return Ok(exact);
+        }
+        let Some(seq) = message_id.parse::<i64>().ok().filter(|seq| *seq > 0) else {
+            return Ok(None);
+        };
+        conn.query_row(
+            "SELECT message_id, chat_id, chat_type, sender_id, sender_name,
+                    seq, time, message, raw_message, revoked
+             FROM messages WHERE self_id = ?1 AND chat_id = ?2 AND chat_type = ?3 AND seq = ?4
+             GROUP BY seq HAVING COUNT(*) = 1",
+            params![self_id, chat_id, chat_type, seq], row_to_record,
         ).optional().map_err(|e| e.to_string())
     })
 }

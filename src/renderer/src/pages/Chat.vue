@@ -69,7 +69,7 @@
         <!-- 消息显示区 -->
         <div id="msgPan" ref="msgPan" class="chat"
             style="scroll-behavior: smooth"
-            @scroll="chatScroll($event, details[3].open)">
+            @scroll="chatScroll($event, details[3].open)" @wheel.passive="cancelReplyJump" @pointerdown="cancelReplyJump">
             <template v-if="!details[3].open">
                 <div v-if="!uiStore.canLoadHistory" class="note note-nomsg">
                     <hr>
@@ -137,7 +137,7 @@
                             :key="msgIndex.fake_message_id ?? msgIndex.message_id"
                             :selected="multipleSelectList.includes(msgIndex.message_id) || tags.menuDisplay.menuSelectedMsgId == msgIndex.message_id"
                             :data="msgIndex"
-                            @scroll-to-msg="scrollToMsg"
+                            :context-messages="tags.search.list" @scroll-to-msg="jumpToQuotedMessage"
                             :bot-interactive="!composerDisabled" @bot-command="botCommand"
                             :can-react="canReact && !msgIndex.fake_msg"
                             @react="sendRespond"
@@ -572,8 +572,7 @@ import {
 import { Logger, LogType, PopInfo, PopType } from '@renderer/function/base'
 import { Connector } from '@renderer/function/connect'
 import { appendHistoryForQuotedMessage, recallMessage } from '@renderer/function/msg'
-import { loadHistoryToQuotedMessage } from '@renderer/function/utils/quotedMessage'
-import { keepQuotedMessageInView } from '@renderer/function/utils/quotedScroll'
+import { focusQuotedRow } from '@renderer/function/utils/quotedScroll'
 import { useQuotedMessagesStore } from '@renderer/state/quotedMessages'
 import {
     MsgItemElem,
@@ -586,7 +585,7 @@ import {
 import { backend } from '@renderer/runtime/backend'
 import { toBackgroundImageStyle } from '@renderer/function/utils/backgroundUtil'
 import { cacheRecentMessages, recentChatKey } from '@renderer/function/utils/recentMessages'
-import { dbGetBefore, dbGetBeforeByTime, dbSearchMessages } from '@renderer/function/utils/localHistoryUtil'
+import { dbGetAfter, dbGetBefore, dbGetBeforeByTime, dbSearchMessages } from '@renderer/function/utils/localHistoryUtil'
 import {
     createHistoryEcho,
     historyRequestTracker,
@@ -634,15 +633,10 @@ const contactStore = useContactStore()
 const quotedMessages = useQuotedMessagesStore()
 const replyLoading = ref(false)
 let replyJump = 0
-let replyAnchor: ReturnType<typeof keepQuotedMessageInView> | undefined
 
 function cancelReplyJump() {
     replyJump++
-    replyAnchor?.stop()
-    if (!replyLoading.value) return
     replyLoading.value = false
-    uiStore.nowGetHistory = false
-    uiStore.historyBeforeTime = undefined
 }
 
 watch(() => quotedMessages.scopeVersion, cancelReplyJump, { flush: 'sync' })
@@ -1001,7 +995,7 @@ function chatScroll(event: Event, pass: boolean) {
     }
 }
 
-async function loadMoreHistory(reply?: { isActive: () => boolean }) {
+async function loadMoreHistory() {
     if (uiStore.nowGetHistory || uiStore.canLoadHistory === false || list.length === 0) return false
     const firstMsgId = list[0].message_id
     const firstMsgTime = Number(list[0]?.time)
@@ -1019,31 +1013,14 @@ async function loadMoreHistory(reply?: { isActive: () => boolean }) {
     }
     uiStore.loadHistoryFail = false
 
-    // Quote navigation pages from the network boundary. Local gap-fill callbacks
-    // are independent of this navigation and must not outlive its ownership.
-    if (useMixedHistory && !reply) {
+    if (useMixedHistory) {
         const localHistory = loadLocalOlderHistory(firstMsgId, firstMsgTime)
         const networkHistory = loadMoreHistoryMessages(firstMsgId, fullPageSize)
         await localHistory
         return networkHistory
     }
 
-    const type = chatStore.chatInfo.show.type
-    const id = chatStore.chatInfo.show.id
-    let name
-    if (authStore.jsonMap.message_list && type != 'group') {
-        name = authStore.jsonMap.message_list.private_name
-    } else {
-        name = authStore.jsonMap.message_list.name
-    }
-    const params = {
-        group_id: type == 'group' ? id : undefined,
-        user_id: type != 'group' ? id : undefined,
-        message_id: firstMsgId,
-        count: fullPageSize,
-    }
-    if (!reply) return loadMoreHistoryMessages(firstMsgId, fullPageSize)
-    return requestQuotedHistoryPage(name ?? 'get_chat_history', params, reply.isActive)
+    return loadMoreHistoryMessages(firstMsgId, fullPageSize)
 }
 
 async function loadLocalOlderHistory(firstMsgId: string | number, firstMsgTime: number) {
@@ -1065,89 +1042,45 @@ async function loadLocalOlderHistory(firstMsgId: string | number, firstMsgTime: 
     if (gaps.length > 0) fillSeqGaps(gaps, historyRequest)
 }
 
-async function requestQuotedHistoryPage(action: string, params: Record<string, unknown>, isActive: () => boolean) {
-    try {
-        const response = await Connector.callRawApi(action, params, 10000)
-        if (!isActive()) return false
-        if (response?.status !== 'ok' || Number(response.retcode ?? 0) !== 0 || response.data == null) {
-            throw new Error('History request failed')
-        }
-        await appendHistoryForQuotedMessage(response, isActive)
-        return isActive()
-    } catch (error) {
-        if (isActive()) {
-            new Logger().error(error as Error, 'Loading quoted message history failed')
-            uiStore.loadHistoryFail = true
-        }
-        return false
-    } finally {
-        if (isActive()) {
-            uiStore.nowGetHistory = false
-            uiStore.historyBeforeTime = undefined
-        }
-    }
-}
-
-async function waitForHistoryIdle(isActive: () => boolean): Promise<boolean> {
-    if (!uiStore.nowGetHistory) return isActive()
-    return new Promise(resolve => {
-        const finish = (ready: boolean) => {
-            stop()
-            clearTimeout(timer)
-            resolve(ready)
-        }
-        const stop = watch(() => [uiStore.nowGetHistory, quotedMessages.scopeVersion, replyJump], () => {
-            if (!isActive()) finish(false)
-            else if (!uiStore.nowGetHistory) finish(true)
-        })
-        const timer = setTimeout(() => finish(false), 10000)
-    })
-}
-
-async function jumpToQuotedMessage(messageId: string) {
+async function jumpToQuotedMessage(id: string, known?: any) {
     cancelReplyJump()
-    const pan = document.getElementById('msgPan')
+    const pan = msgPan.value
     if (!pan) return
     const jump = replyJump
-    const scope = quotedMessages.scopeVersion
-    const isActive = () => jump === replyJump && scope === quotedMessages.scopeVersion && pan.isConnected
-    if (focusQuotedMessage(messageId, pan, isActive)) return
-    if (!quotedMessages.canRequest) return
+    const active = () => jump === replyJump && pan.isConnected
+    if (focusQuotedRow(pan, 'chat-' + id)) return
     replyLoading.value = true
-    tags.value.showBottomButton = true
     try {
-        if (!await waitForHistoryIdle(isActive) || !isActive()) return
-        pan.scrollTop = 0
-        const result = await loadHistoryToQuotedMessage({
-            isActive,
-            hasTarget: () => {
-                const target = document.getElementById(messageId)
-                return target !== null && pan.contains(target)
-            },
-            boundary: () => list[0]?.message_id == null ? undefined : String(list[0].message_id),
-            loadOlder: () => loadMoreHistory({ isActive }),
-            rendered: async () => { await nextTick() },
-        })
-        if (!isActive()) return
-        if (result === 'found') focusQuotedMessage(messageId, pan, isActive)
-        else if (result === 'unavailable') new PopInfo().add(PopType.INFO, $t('无法定位上下文'))
+        const original = known ?? await quotedMessages.load(id, true)
+        if (!active() || !original || original.revoke) return
+        const canonicalId = String(original.message_id)
+        if (focusQuotedRow(pan, 'chat-' + canonicalId)) return
+        const inTimeline = list.some(item => String(item.message_id) === canonicalId)
+        if (!inTimeline) {
+            const account = authStore.loginInfo.uin
+            const peer = chat.show.id
+            const [before, after] = await Promise.all([
+                dbGetBefore(account, peer, canonicalId, 10),
+                dbGetAfter(account, peer, canonicalId, 10),
+            ])
+            if (!active()) return
+            let context = [...before, ...after].filter(item => (item.group_id != null) === (chat.show.type === 'group'))
+            if (!context.length && quotedMessages.canRequest) {
+                const page = await quotedMessages.historyPage(canonicalId, active).catch(() => [])
+                if (!active()) return
+                if (page.some(item => String(item.message_id) === canonicalId)) context = page
+            }
+            tags.value.showBottomButton = true
+            appendHistoryForQuotedMessage([...context, original])
+        }
+        if (details.value[3].open) closeSearch()
+        await nextTick()
+        if (active()) focusQuotedRow(pan, 'chat-' + canonicalId)
     } finally {
-        if (isActive()) replyLoading.value = false
+        if (active()) replyLoading.value = false
     }
 }
 
-function focusQuotedMessage(messageId: string, pan: HTMLElement, isActive: () => boolean): boolean {
-    const target = document.getElementById(messageId)
-    if (!target || !pan.contains(target) || !isActive()) return false
-    tags.value.showBottomButton = true
-    // Finish a long jump immediately; media layout changes must not interrupt it.
-    scrollToMsg(messageId, false, true, true)
-    replyAnchor = keepQuotedMessageInView({
-        pan, target, isActive,
-        onRelease: () => { replyAnchor = undefined },
-    })
-    return true
-}
 
 function detectSeqGaps(msgs: any[]): string[] {
     const gaps: string[] = []
@@ -1216,7 +1149,7 @@ function scrollToMsgLocal(message_id: string) {
 }
 
 function imgLoadedScroll(height: number) {
-    if (replyLoading.value || replyAnchor?.correct()) return
+    if (replyLoading.value) return
     const pan = document.getElementById('msgPan')
     if(pan) {
         if(list.length <= 20 && !tags.value.showBottomButton && !replyLoading.value) {

@@ -1687,12 +1687,11 @@ function saveClassInfo(
     settingsStore.classes = list
 }
 
-export async function appendHistoryForQuotedMessage(msg: any, isActive: () => boolean) {
-    if (!isActive()) return
-    await saveMsg(msg, 'top', isActive, true)
+export function appendHistoryForQuotedMessage(messages: any[]) {
+    replaceMessageListInPlace(mergeMessagesByIdAndTime(useChatStore().messageList, messages))
 }
 
-async function saveMsg(msg: any, append = undefined as undefined | string, isActive = () => true, keepExisting = false) {
+async function saveMsg(msg: any, append = undefined as undefined | string, isActive = () => true) {
     if (!isActive()) return
     let list = await normalizeMessagesFromPayload(msg)
     if (!isActive() || list == undefined || !isSavedMessageForCurrentChat(list)) return
@@ -1708,7 +1707,7 @@ async function saveMsg(msg: any, append = undefined as undefined | string, isAct
         return
     }
     saveMessagesWithSideEffects(authStore.loginInfo.uin, list)
-    if (!applySavedMessages(list, append, keepExisting)) return
+    if (!applySavedMessages(list, append)) return
     chatStore.messageList.forEach(item => sendMsgAppendInfo(item))
     updateSavedHistoryPreview()
     if (hasBoundary) uiStore.historyBeforeTime = undefined
@@ -1728,11 +1727,11 @@ function filterSavedHistory(list: any[], append: string | undefined, beforeTime:
     return messages.filter(item => Number.isFinite(Number(item.time)) && Number(item.time) <= beforeTime)
 }
 
-function applySavedMessages(list: any[], append: string | undefined, keepExisting: boolean): boolean {
+function applySavedMessages(list: any[], append: string | undefined): boolean {
     const uiStore = useUIStore()
     const authStore = useAuthStore()
     const chatStore = useChatStore()
-    const replaceFullPage = append === 'top' && !keepExisting && authStore.jsonMap.message_list?.pagerType === 'full'
+    const replaceFullPage = append === 'top' && authStore.jsonMap.message_list?.pagerType === 'full'
     const isAppend = append !== undefined && !replaceFullPage
     if (isAppend && list.length === 0) {
         uiStore.canLoadHistory = false

@@ -5,7 +5,7 @@ import { normalizeMessagesForPreview } from '@renderer/function/msg'
 import { buildMsgList } from '@renderer/function/utils/msgUtil'
 import { dbGetMessage } from '@renderer/function/utils/localHistoryUtil'
 import { readRecentMessages, recentChatKey } from '@renderer/function/utils/recentMessages'
-import { QuotedMessageLoader, QuoteRequestError, requestQuotedMessage } from '@renderer/function/utils/quotedMessage'
+import { belongsToSession, findQuotedMessage, QuotedMessageLoader, QuoteRequestError, requestQuotedMessage } from '@renderer/function/utils/quotedMessage'
 import type { QuoteEntry } from '@renderer/function/utils/quotedMessage'
 import { useAuthStore } from './auth'
 import { useChatStore } from './chat'
@@ -18,6 +18,19 @@ export const useQuotedMessagesStore = defineStore('quoted-messages', () => {
     const canLoad = computed(() => Boolean(authStore.loginInfo.uin) && Boolean(chatStore.chatInfo.show.id))
     const canRequest = computed(() => canLoad.value && login.status && Boolean(authStore.jsonMap))
 
+    async function historyPage(messageId: string | number, isActive: () => boolean): Promise<any[]> {
+        const { type, id } = chatStore.chatInfo.show
+        const session = { type, id, selfId: authStore.loginInfo.uin }
+        const group = type === 'group'
+        const map = authStore.jsonMap.message_list
+        const response = await Connector.callRawApi(group ? map.name : map.private_name ?? map.name, {
+            [group ? 'group_id' : 'user_id']: id, message_id: messageId, count: 20,
+        }, 10000)
+        if (!isActive() || response?.status !== 'ok') return []
+        const messages = await normalizeMessagesForPreview(response)
+        return messages.filter(message => belongsToSession(message, session))
+    }
+
     const loader = new QuotedMessageLoader(async (id, isActive) => {
         if (!canLoad.value) throw new QuoteRequestError('unavailable')
         const { id: peer, type } = chatStore.chatInfo.show
@@ -25,10 +38,10 @@ export const useQuotedMessagesStore = defineStore('quoted-messages', () => {
         const session = { id: peer, type, selfId }
         const recent = await readRecentMessages(recentChatKey(selfId, type, peer))
         if (!isActive()) return null
-        const local = recent.find(msg => String(msg.message_id) === id) ??
+        const local = findQuotedMessage(recent, id) ??
             await dbGetMessage(selfId, Number(peer), type === 'group' ? 'group' : 'private', id)
         if (!isActive()) return null
-        if (local?.notice_type?.includes('recall')) return { message_id: id, message: [], revoke: true }
+        if (local?.notice_type?.includes('recall')) return { ...local, revoke: true }
         if (local?.sender && Array.isArray(local.message)) return local
         if (!canRequest.value) throw new QuoteRequestError('unavailable')
         return requestQuotedMessage({
@@ -37,15 +50,7 @@ export const useQuotedMessagesStore = defineStore('quoted-messages', () => {
             action: authStore.jsonMap?.get_message?.name ?? 'get_msg',
             call: (action, params, timeout) => Connector.callRawApi(action, params, timeout),
             normalize: raw => normalizeMessagesForPreview(buildMsgList([raw])),
-            history: async messageId => {
-                const map = authStore.jsonMap.message_list
-                const group = type === 'group'
-                const response = await Connector.callRawApi(group ? map.name : map.private_name ?? map.name, {
-                    [group ? 'group_id' : 'user_id']: peer, message_id: messageId, count: 20,
-                }, 10000)
-                if (!isActive() || response?.status !== 'ok') return []
-                return normalizeMessagesForPreview(response)
-            },
+            history: messageId => historyPage(messageId, isActive),
             isActive,
         })
     }, () => { cachedEntries.value = new Map(loader.entries) })
@@ -58,8 +63,8 @@ export const useQuotedMessagesStore = defineStore('quoted-messages', () => {
     }, { flush: 'sync' })
 
     function localMessage(id: string | number) {
-        const message = chatStore.messageList.find(item => String(item.message_id) === String(id))
-        if (message?.notice_type?.includes('recall')) return { message_id: id, message: [], revoke: true }
+        const message = findQuotedMessage(chatStore.messageList, id)
+        if (message?.notice_type?.includes('recall')) return { ...message, revoke: true }
         return Array.isArray(message?.message) && message.sender ? message : undefined
     }
 
@@ -79,5 +84,5 @@ export const useQuotedMessagesStore = defineStore('quoted-messages', () => {
 
     function revoke(id: string | number) { loader.revoke(id) }
 
-    return { scopeVersion, canLoad, canRequest, entry, load, revoke }
+    return { scopeVersion, canLoad, canRequest, entry, load, revoke, historyPage }
 })

@@ -81,6 +81,7 @@ export function getMsgData(
                         if (name === 'message_list' || name === 'forward_msg') {
                             itemObj.emoji_like = item.emoji_like ?? item.likes
                             itemObj.user_id ??= item.user_id
+                            if (item.message_seq != null) itemObj.message_seq = item.message_seq
                             itemObj.seq_id ??= item.seq_id ?? item.message_seq ?? item.real_seq ?? item.seq
                         }
                         backList.push(itemObj)

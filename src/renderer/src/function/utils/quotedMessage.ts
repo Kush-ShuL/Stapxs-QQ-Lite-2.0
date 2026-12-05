@@ -8,6 +8,24 @@ export type QuotedMessage = {
 
 type QuoteSession = { id: string | number; type: string; selfId?: string | number }
 
+export function replyTargetId(segment: Record<string, unknown>): string {
+    for (const value of [segment.id, segment.message_id, segment.message_seq, segment.seq]) {
+        if (value != null && String(value).trim() && String(value) !== '0') return String(value)
+    }
+    return ''
+}
+
+// Some adapters send the conversation sequence as reply.id until they know the OneBot ID.
+export function findQuotedMessage(messages: readonly any[], id: string | number | undefined) {
+    const key = String(id ?? '').trim()
+    if (!key || key === '0') return undefined
+    const exact = messages.find(msg => String(msg.message_id) === key || msg.fake_message_id === key)
+    if (exact) return exact
+    const matches = messages.filter(msg => [msg.message_seq, msg.seq_id, msg.real_seq, msg.seq]
+        .some(seq => seq != null && String(seq) === key))
+    return matches.length === 1 ? matches[0] : undefined
+}
+
 export type QuoteEntry = {
     status: 'loading' | 'ready' | 'error'
     message?: QuotedMessage
@@ -23,7 +41,7 @@ export class QuoteRequestError extends Error {
     }
 }
 
-function belongsToSession(raw: any, session: QuoteSession): boolean {
+export function belongsToSession(raw: any, session: QuoteSession): boolean {
     if (raw.message_type != null && raw.message_type !== (session.type === 'group' ? 'group' : 'private')) return false
     if (session.type === 'group') {
         // OneBot 11 get_msg does not require group_id; validate it when an adapter supplies it.
@@ -31,7 +49,7 @@ function belongsToSession(raw: any, session: QuoteSession): boolean {
     }
     if (raw.group_id != null && raw.message_type !== 'private') return false
     if (session.selfId == null) return true
-    const peers = [raw.user_id, raw.target_id, raw.sender.user_id]
+    const peers = [raw.user_id, raw.target_id, raw.sender?.user_id]
         .filter(value => value != null && String(value) !== String(session.selfId))
     return peers.every(value => String(value) === String(session.id))
 }
@@ -39,7 +57,7 @@ function belongsToSession(raw: any, session: QuoteSession): boolean {
 function validateResponse(response: any, id: string, session: QuoteSession) {
     const raw = response?.data
     if (response?.status !== 'ok' || Number(response.retcode ?? 0) !== 0 ||
-        !raw || String(raw.message_id) !== id || !raw.sender || raw.time == null ||
+        !raw || !findQuotedMessage([raw], id) || !raw.sender || raw.time == null ||
         !Number.isFinite(Number(raw.time)) || !belongsToSession(raw, session)) {
         throw new QuoteRequestError('unavailable')
     }
@@ -71,7 +89,7 @@ export async function requestQuotedMessage(options: {
         if (options.history) {
             const page = await options.history(messageId)
             if (!options.isActive()) return null
-            const original = page.find(msg => String(msg.message_id) === options.id && msg.sender && belongsToSession(msg, options.session))
+            const original = findQuotedMessage(page.filter(msg => msg.sender && belongsToSession(msg, options.session)), options.id)
             if (original) return original
         }
         throw new QuoteRequestError(error instanceof Error && 'echo' in error ? 'timeout' : 'unavailable')
@@ -142,10 +160,14 @@ export class QuotedMessageLoader {
         const id = String(messageId)
         if (this.pending.has(id)) this.recalledInFlight.add(id)
         // Also remember recalls that arrive while the original request is in flight.
-        this.entries.set(id, {
+        const marker: QuoteEntry = {
             status: 'ready',
             message: { message_id: id, revoke: true, message: [] },
-        })
+        }
+        this.entries.set(id, marker)
+        for (const [alias, entry] of this.entries) {
+            if (String(entry.message?.message_id) === id) this.entries.set(alias, marker)
+        }
         this.trim()
         this.changed()
     }
@@ -173,12 +195,13 @@ export class QuotedMessageLoader {
             if (this.recalledInFlight.has(job.id) || this.entries.get(job.id)?.message?.revoke) return
             const message = await this.request(job.id, isActive)
             if (!isActive()) return
-            if (String(message?.message_id) !== job.id || !Array.isArray(message?.message)) {
+            if (!message || !Array.isArray(message.message)) {
                 throw new QuoteRequestError('unavailable')
             }
             if (this.recalledInFlight.has(job.id) || this.entries.get(job.id)?.message?.revoke) return
-            result = message
-            this.entries.set(job.id, { status: 'ready', message })
+            const cached = this.entries.get(String(message.message_id))?.message
+            result = cached?.revoke ? cached : message
+            this.entries.set(job.id, { status: 'ready', message: result })
         } catch (error) {
             if (isActive() && !this.recalledInFlight.has(job.id) && !this.entries.get(job.id)?.message?.revoke) {
                 this.entries.set(job.id, {
@@ -216,28 +239,4 @@ export function quotePreviewMessage(message: QuotedMessage | undefined): QuotedM
             return true
         }),
     }
-}
-
-/** A single click loads successive older pages, then the caller performs the existing jump. */
-export async function loadHistoryToQuotedMessage(options: {
-    isActive: () => boolean
-    hasTarget: () => boolean
-    boundary: () => string | undefined
-    loadOlder: () => Promise<boolean>
-    rendered: () => Promise<void>
-}): Promise<'found' | 'unavailable' | 'cancelled'> {
-    const visited = new Set<string>()
-    await options.rendered()
-    while (options.isActive()) {
-        if (options.hasTarget()) return 'found'
-        const boundary = options.boundary()
-        if (!boundary || visited.has(boundary)) return 'unavailable'
-        visited.add(boundary)
-        const loaded = await options.loadOlder()
-        await options.rendered()
-        if (!options.isActive()) return 'cancelled'
-        if (options.hasTarget()) return 'found'
-        if (!loaded) return 'unavailable'
-    }
-    return 'cancelled'
 }
