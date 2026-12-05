@@ -1,5 +1,5 @@
 use base64::{engine::general_purpose, Engine as _};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use log::{debug, error, info};
 use rand::RngCore;
@@ -274,6 +274,20 @@ pub fn db_save_messages(
         debug!("成功保存 {} 条消息", inserted);
 
         Ok(inserted)
+    })
+}
+
+#[tauri::command]
+pub fn db_get_message(
+    state: State<DbState>, self_id: String, chat_id: i64, chat_type: String, message_id: String,
+) -> Result<Option<MsgRecord>, String> {
+    state.with_conn(|conn| {
+        conn.query_row(
+            "SELECT message_id, chat_id, chat_type, sender_id, sender_name,
+                    seq, time, message, raw_message, revoked
+             FROM messages WHERE self_id = ?1 AND chat_id = ?2 AND chat_type = ?3 AND message_id = ?4",
+            params![self_id, chat_id, chat_type, message_id], row_to_record,
+        ).optional().map_err(|e| e.to_string())
     })
 }
 

@@ -232,6 +232,11 @@ export async function dbGetLatest(
     return callDbRecordList(selfId, 'db:getLatest', { chatId, n }, '[LocalHistory] dbGetLatest 失败')
 }
 
+export async function dbGetMessage(selfId: string | number, chatId: number, chatType: string, messageId: string) {
+    const record = await callDb(selfId, 'db:getMessage', { chatId, chatType, messageId }, null, '[LocalHistory] dbGetMessage 失败')
+    return record ? deserializeRecord(record) : undefined
+}
+
 /**
  * 获取锚点消息之前（更旧）的 n 条，不含锚点本身，正序返回。
  *

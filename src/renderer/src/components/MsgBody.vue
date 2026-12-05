@@ -30,7 +30,7 @@
                 v-user-tooltip="() => getUserById(data.sender.user_id)"
                 name="avatar"
                 :src="'https://q1.qlogo.cn/g?b=qq&s=0&nk=' + data.sender.user_id"
-                :alt="data.sender.card ? data.sender.card : data.sender.nickname"
+                :alt="senderName"
                 @dblclick="sendPoke">
         </template>
         <div class="message-body" :class="{ 'super-face': isSuperFaceMsg(), me: isMe && !type, right: type !== 'body' && settingsStore.sysConfig.opt_ind_message === true }">
@@ -44,12 +44,7 @@
                 <span v-if="isDev && data._from_local_db" class="dev-local-tag">
                     {{ $t('本地') }}
                 </span>
-                <a v-if="data.sender.card || data.sender.nickname">
-                    {{ data.sender.card ? data.sender.card : data.sender.nickname }}
-                </a>
-                <a v-else>
-                    {{ isMe ? authStore.loginInfo.nickname : chatStore.chatInfo.show.name }}
-                </a>
+                <a>{{ senderName }}</a>
                 <small v-if="data.fake_msg" class="send-status" :class="{ failed: data.send_failed }">
                     {{ data.send_failed ? $t('发送失败') : $t('发送中') }}
                 </small>
@@ -98,40 +93,12 @@
                         <div v-else-if="item.type == 'markdown'" v-once
                             :id="getMdHTML(item.content, 'msg-md-' + data.message_id)"
                             class="msg-md" />
-                        <img v-else-if="item.type == 'image' && item.file == 'marketface'"
-                            :class=" imgStyle(data.message.length, Number(index), true) + ' msg-mface'"
-                            :src="item.url"
-                            :alt="item.summary"
-                            @load="imageLoaded"
-                            @error="imgLoadFail">
-                        <img v-else-if="item.type == 'mface'"
-                            :class=" imgStyle(data.message.length, Number(index), true) + ' msg-mface'"
-                            :src="item.url"
-                            :alt="item.summary"
-                            @load="imageLoaded"
-                            @error="imgLoadFail">
-                        <template v-else-if="item.type == 'image'">
-                            <div v-show="shouldShowImagePlaceholder(item, Number(index))"
-                                :title="$t('点击加载图片')"
-                                :class="imgStyle(data.message.length, Number(index), isFace(item)) + ' msg-img-placeholder'"
-                                @click="loadImage(item, Number(index))">
-                                <font-awesome-icon
-                                    :icon="['fas', imageLoading(getImageKey(Number(index), item.url)) ? 'spinner' : 'image']"
-                                    :spin="imageLoading(getImageKey(Number(index), item.url))" />
-                                <span>
-                                    {{ imageLoading(getImageKey(Number(index), item.url)) ? $t('加载中') : $t('点击加载图片') }}
-                                </span>
-                            </div>
-                            <img v-show="!shouldShowImagePlaceholder(item, Number(index))"
-                                :title="(!item.summary || item.summary == '') ? $t('预览图片') : item.summary"
-                                :alt="$t('图片')"
-                                :class=" imgStyle(data.message.length, Number(index), isFace(item))"
-                                :src="getImgSrc(item.url)"
-                                data-type="image"
-                                @load="imageLoaded"
-                                @error="imgLoadFail"
-                                @click="imgClick(item.url, $event)">
-                        </template>
+                        <MessageImage v-else-if="item.type === 'image' || item.type === 'mface'"
+                            :item="item" :message-id="data.message_id" :own="isMe" :cached="!!data._from_local_db"
+                            :image-index="imageIndices[Number(index)]"
+                            :class="[imgStyle(data.message.length, Number(index), isFace(item) || item.type === 'mface' || item.file === 'marketface'),
+                                { 'msg-mface': item.type === 'mface' || item.file === 'marketface' }]"
+                            @loaded="imageLoaded" @preview="imgClick(item.url, $event)" />
                         <template v-else-if="item.type == 'face'">
                             <EmojiFace :emoji="Emoji.get(Number(item.id))" class="msg-face" />
                         </template>
@@ -320,16 +287,13 @@
         <div v-if="data.emoji_like?.length"
             :class="'emoji-like' + (isMe ? ' me' : '')">
             <div class="emoji-like-body">
-                <TransitionGroup name="emoji-like">
-                    <template v-for="info in data.emoji_like" :key="info.emoji_id">
-                        <button type="button" class="reaction-chip" :disabled="!canReact"
-                            :aria-pressed="!!info.is_clicked" :title="Emoji.get(Number(info.emoji_id))?.description"
-                            @click.stop="$emit('react', Number(info.emoji_id), data)">
-                            <EmojiFace :emoji="Emoji.get(Number(info.emoji_id))" />
-                            <span>{{ info.count }}</span>
-                        </button>
-                    </template>
-                </TransitionGroup>
+                <button v-for="info in data.emoji_like" :key="String(info.emoji_id)"
+                    type="button" class="reaction-chip" :disabled="!canReact"
+                    :aria-pressed="!!info.is_clicked" :title="Emoji.get(Number(info.emoji_id))?.description"
+                    @click.stop="$emit('react', Number(info.emoji_id), data)">
+                    <EmojiFace :emoji="Emoji.get(Number(info.emoji_id))" />
+                    <span>{{ info.count }}</span>
+                </button>
             </div>
         </div>
         <code style="display: none">{{ data.raw_message }}</code>
@@ -341,7 +305,7 @@ import Option from '@renderer/function/option'
 import markdownit from 'markdown-it'
 
 import { MsgBodyFuns as ViewFuns } from '@renderer/function/model/msg-body'
-import { computed, toRaw, watch, onMounted, nextTick, provide, inject, useTemplateRef, ref } from 'vue'
+import { computed, toRaw, watch, nextTick, provide, inject, useTemplateRef, ref } from 'vue'
 import type { MsgItemElem } from '@renderer/function/elements/information'
 import { Connector } from '@renderer/function/connect'
 import { useSettingsStore } from '@renderer/state/settings'
@@ -379,7 +343,7 @@ import Emoji from '@renderer/function/model/emoji'
 import EmojiFace from './EmojiFace.vue'
 import LazyLottie from './LazyLottie.vue'
 import { Img } from '@renderer/function/model/img'
-import { dbGetImage, hashUrl } from '@renderer/function/utils/localHistoryUtil'
+import MessageImage from './msg-component/MessageImage.vue'
 import JsonSegComp from './msg-component/JsonSegComp.vue'
 import XmlSegComp from './msg-component/XmlSegComp.vue'
 import InlineKeyboard from './msg-component/InlineKeyboard.vue'
@@ -471,12 +435,20 @@ const isDebugMsg = Option.get('debug_msg')
 const linkViewStyle = ref('')
 const pageViewInfo = ref(undefined as { [key: string]: any } | undefined)
 const gotLink = ref(false)
-const senderInfo = ref(null as any)
+const inCurrentGroup = computed(() => chatStore.chatInfo.show.type === 'group' &&
+    String(data.group_id) === String(chatStore.chatInfo.show.id) && type !== 'merge')
+const senderInfo = computed(() => inCurrentGroup.value
+    ? chatStore.chatInfo.info.group_members.find(member => String(member.user_id) === String(data.sender.user_id)) : undefined)
+const senderName = computed(() => {
+    const card = inCurrentGroup.value && isMe.value ? chatStore.ownGroupCard ?? data.sender.card : data.sender.card
+    return card || data.sender.nickname || (isMe.value ? authStore.loginInfo.nickname : chatStore.chatInfo.show.name)
+})
 const trueLang = getTrueLang()
 const textIndex = ref({} as { [key: string]: number })
-const resolvedImages = ref({} as Record<string, string>)
-const manualImageLoads = ref({} as Record<string, boolean>)
-const pendingImageLoads = ref({} as Record<string, boolean>)
+const imageIndices = computed(() => {
+    let ordinal = 0
+    return data.message.map((segment: MsgItemElem) => segment.type === 'image' ? ordinal++ : -1)
+})
 
 //#endregion
 
@@ -503,50 +475,6 @@ function getUserById(id: number): IUser | undefined {
 
 //#region == 方法函数 ================================================================
 
-async function loadCachedImages() {
-    const selfId = authStore.loginInfo?.uin
-    if (!selfId) return
-    for (const seg of data.message) {
-        if (seg.type !== 'image' || !seg.url) continue
-        await loadCachedImage(seg.url)
-    }
-}
-
-async function loadCachedImage(url: string) {
-    if (resolvedImages.value[url]) return resolvedImages.value[url]
-
-    const selfId = authStore.loginInfo?.uin
-    if (!selfId || !url) return undefined
-
-    const urlHash = await hashUrl(url)
-    const cached = await dbGetImage(selfId, urlHash)
-    if (cached) {
-        resolvedImages.value[url] =
-            `data:${cached.mimeType};base64,${cached.data}`
-        return resolvedImages.value[url]
-    }
-
-    return undefined
-}
-
-function getImgSrc(url: string): string {
-    return resolvedImages.value[url] ?? backend.proxyUrl(url)
-}
-
-function getImageKey(index: number, url: string) {
-    return `${data.message_id}-${index}-${url}`
-}
-
-function imageLoading(key: string) {
-    return pendingImageLoads.value[key] === true
-}
-
-function shouldShowImagePlaceholder(item: { type: string, url: string }, index: number) {
-    if (item.type !== 'image') return false
-    if (settingsStore.sysConfig.opt_no_auto_load_image !== true) return false
-
-    return manualImageLoads.value[getImageKey(index, item.url)] !== true
-}
 
 function getAtClass(who: number | string) {
     let back = 'msg-at'
@@ -599,24 +527,10 @@ function imgStyle(length: number, at: number, isFace: boolean) {
 function imgClick(url: string, event: MouseEvent) {
     const image = event.currentTarget as HTMLImageElement
     const target = url && imageListHeader ? toRaw(imageListHeader).getBySrc(url) : undefined
-    if (target && !resolvedImages.value[url]) viewerRef?.value?.open(target)
+    if (target && image.currentSrc === target.src) viewerRef?.value?.open(target)
     else if (image.currentSrc || url) viewerRef?.value?.open(new Img(backend.unProxyUrl(image.currentSrc || url)))
 }
 
-async function loadImage(item: { url: string }, index: number) {
-    const key = getImageKey(index, item.url)
-    if (manualImageLoads.value[key] || pendingImageLoads.value[key]) return
-
-    pendingImageLoads.value[key] = true
-    try {
-        if (data._from_local_db) {
-            await loadCachedImage(item.url)
-        }
-        manualImageLoads.value[key] = true
-    } finally {
-        pendingImageLoads.value[key] = false
-    }
-}
 
 function preImgClick(img: string) {
     if (viewerRef?.value) {
@@ -658,49 +572,6 @@ async function imageLoaded(event: Event) {
     emit('imageLoaded', img.offsetHeight)
 }
 
-function imgLoadFail(event: Event) {
-    const sender = event.currentTarget as HTMLImageElement
-    const parent = sender.parentNode as HTMLDivElement
-    parent.style.display = 'flex'
-    parent.style.flexDirection = 'column'
-    parent.style.alignItems = 'center'
-    parent.style.padding = '20px 50px'
-    parent.style.border = '2px dashed var(--color-card-2)'
-    parent.style.borderRadius = '10px'
-    parent.style.margin = '10px 0'
-    parent.innerText = ''
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-    svg.setAttribute('viewBox', '0 0 512 512')
-    svg.innerHTML =
-        '<path d="M119.4 44.1c23.3-3.9 46.8-1.9 68.6 5.3l49.8 77.5-75.4 75.4c-1.5 1.5-2.4 3.6-2.3 5.8s1 4.2 2.6 5.7l112 104c2.9 2.7 7.4 2.9 10.5 .3s3.8-7 1.7-10.4l-60.4-98.1 90.7-75.6c2.6-2.1 3.5-5.7 2.4-8.8L296.8 61.8c28.5-16.7 62.4-23.2 95.7-17.6C461.5 55.6 512 115.2 512 185.1v5.8c0 41.5-17.2 81.2-47.6 109.5L283.7 469.1c-7.5 7-17.4 10.9-27.7 10.9s-20.2-3.9-27.7-10.9L47.6 300.4C17.2 272.1 0 232.4 0 190.9v-5.8c0-69.9 50.5-129.5 119.4-141z"/>'
-    svg.style.width = '40px'
-    svg.style.opacity = '0.8'
-    svg.style.fill = 'var(--color-main)'
-    if (isMe.value) {
-        svg.style.fill = 'var(--color-font-r)'
-    }
-    parent.appendChild(svg)
-    const span = document.createElement('span')
-    span.innerText = $t('加载图片失败')
-    span.style.marginTop = '10px'
-    span.style.fontSize = '0.8rem'
-    span.style.color = 'var(--color-font-2)'
-    if (isMe.value) {
-        span.style.color = 'var(--color-font-1-r)'
-    }
-    parent.appendChild(span)
-    const a = document.createElement('a')
-    a.innerText = $t('预览图片')
-    a.target = '__blank'
-    a.href = sender.src
-    a.style.marginTop = '10px'
-    a.style.fontSize = '0.7rem'
-    a.style.color = 'var(--color-font-2)'
-    if (isMe.value) {
-        a.style.color = 'var(--color-font-1-r)'
-    }
-    parent.appendChild(a)
-}
 
 async function parseText(index: number) {
 
@@ -1059,27 +930,6 @@ watch(() => data.message, segments => {
     segments.forEach((item: MsgItemElem, index: number) => { if (item.type === 'text') parseText(index) })
 }, { immediate: true })
 
-onMounted(() => {
-    watch(
-        () => chatStore.chatInfo.info.group_members.length,
-        () => {
-            senderInfo.value =
-                chatStore.chatInfo.info.group_members.filter(
-                    (item: any) => {
-                        return item.user_id == data.sender.user_id
-                    },
-                )[0]
-        },
-    )
-    senderInfo.value = chatStore.chatInfo.info.group_members.filter(
-        (item: any) => {
-            return item.user_id == data.sender.user_id
-        },
-    )[0]
-    if (data._from_local_db && settingsStore.sysConfig.opt_no_auto_load_image !== true) {
-        loadCachedImages()
-    }
-})
 
 //#endregion
 </script>

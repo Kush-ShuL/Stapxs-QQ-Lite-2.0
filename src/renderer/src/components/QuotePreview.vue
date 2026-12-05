@@ -53,7 +53,7 @@ const time = computed(() => original.value && !original.value.revoke ?new Intl.D
 let observer: IntersectionObserver | undefined
 
 function prefetch() {
-    if (props.remote && visible.value && quotes.canRequest && !original.value) {
+    if (props.remote && visible.value && quotes.canLoad && !original.value) {
         void quotes.load(props.messageId)
     }
 }
@@ -63,7 +63,7 @@ function activate() {
     emit('scrollToMsg', 'chat-' + props.messageId)
 }
 
-watch(() => [props.messageId, quotes.scopeVersion, quotes.canRequest, visible.value], prefetch)
+watch(() => [props.messageId, quotes.scopeVersion, quotes.canLoad, visible.value], prefetch)
 onMounted(() => {
     if (typeof IntersectionObserver === 'undefined') {
         visible.value = true

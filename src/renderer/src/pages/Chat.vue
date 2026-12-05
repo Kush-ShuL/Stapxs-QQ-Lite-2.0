@@ -1884,7 +1884,7 @@ async function sendRespond(num: number, message: Record<string, any> | null) {
         const likes = current.emoji_like ?? []
         const latest = likes.find(matches)
         const count = latest === previous ? previousCount + (add ? 1 : -1) : Number(latest?.count ?? 0)
-        const updated = { ...latest, emoji_id: num, count, is_clicked: add }
+        const updated = { ...latest, emoji_id: String(num), count, is_clicked: add }
         current.emoji_like = latest ? likes.map((item: any) => matches(item) ? updated : item).filter((item: any) => item.count > 0)
             : count > 0 ? [...likes, updated] : likes
         void cacheRecentMessages(recentChatKey(account, type, id), [current])
@@ -2303,6 +2303,7 @@ function sendMsg(echo = 'sendMsgBack') {
         item.open = false
     })
 
+    const imagePreviews = new Map<string, string>()
     for (const [key, base64data] of imgCache.value) {
         sendCache.value[key] = {
             type: 'image',
@@ -2311,29 +2312,15 @@ function sendMsg(echo = 'sendMsgBack') {
                 base64data.length
             )
         }
+        imagePreviews.set(sendCache.value[key].file, base64data)
     }
     const parsedMsg = SendUtil.parseMsg(
         msg.value,
         tags.value.isReply && replyTarget.value ? [...sendCache.value, { type: 'reply', id: replyTarget.value.message_id }] : sendCache.value,
         [],
     )
-    if (chat.show.temp) {
-        sendMsgRaw(
-            chat.show.id + '/' + chat.show.temp,
-            chat.show.type,
-            parsedMsg,
-            true,
-            echo,
-        )
-    } else {
-        sendMsgRaw(
-            chat.show.id,
-            chat.show.type,
-            parsedMsg,
-            true,
-            echo,
-        )
-    }
+    const address = chat.show.temp ? chat.show.id + '/' + chat.show.temp : chat.show.id
+    sendMsgRaw(address, chat.show.type, parsedMsg, true, echo, imagePreviews)
     draftVersion++
     tags.value.checkNewLineFlag = true
     msg.value = ''

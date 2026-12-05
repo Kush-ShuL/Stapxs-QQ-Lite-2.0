@@ -352,14 +352,18 @@ function setMute(minutes: number) {
     })
 }
 
-function updateMumberCard(event: Event, member: any) {
-    const card = (event.target as HTMLInputElement).value
+async function updateMumberCard(event: Event, member: any) {
+    const input = event.target as HTMLInputElement
+    const card = input.value
     if (member.card === card) return
-    void changeMember(authStore.jsonMap.set_group_nickname?.name ?? 'set_group_card', member, { card }, () => {
+    const groupId = props.chat.show.id
+    await changeMember(authStore.jsonMap.set_group_nickname?.name ?? 'set_group_card', member, { card }, () => {
         member.card = card
-        const row = props.chat.info.group_members.find((item: any) => item.user_id === member.user_id)
+        const row = props.chat.info.group_members.find((item: any) => String(item.user_id) === String(member.user_id))
         if (row) row.card = card
+        if (String(member.user_id) === String(authStore.loginInfo.uin)) props.chat.info.me_info.card = card
     })
+    if (props.chat.show.id === groupId && input.value === card) input.value = member.card ?? ''
 }
 
 function updateMumberTitle(event: Event, member: any) {

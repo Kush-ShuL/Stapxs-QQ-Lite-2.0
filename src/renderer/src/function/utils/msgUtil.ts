@@ -352,6 +352,7 @@ export function sendMsgRaw(
     msg: string | any[] | undefined,
     preShow = false,
     echo = 'sendMsgBack',
+    imagePreviews?: ReadonlyMap<string, string>,
 ) {
     const chatStore = useChatStore()
     const authStore = useAuthStore()
@@ -371,9 +372,9 @@ export function sendMsgRaw(
             if (item.type == 'image') {
                 if (item.file?.startsWith('base64://')) {
                     const b64Str = (item.file as string).substring(9)
-                    item.url = 'data:image/png;base64,' + b64Str
+                    item.url = imagePreviews?.get(item.file) ?? 'data:image/png;base64,' + b64Str
                 } else {
-                    item.url = item.file
+                    item.url ??= item.file
                 }
             }
         })
@@ -387,6 +388,7 @@ export function sendMsgRaw(
             sender: {
                 user_id: authStore.loginInfo.uin,
                 nickname: authStore.loginInfo.nickname,
+                card: type === 'group' && String(id) === String(chatStore.chatInfo.show.id) ? chatStore.ownGroupCard : undefined,
             },
             message: preShowMsg,
         } as { [key: string]: any }
@@ -405,7 +407,7 @@ export function sendMsgRaw(
             findSessionContact(contactStore.userList, sessionId)
         if (session) {
             const raw = getMsgRawTxt(showMsg)
-            const senderName = authStore.loginInfo.nickname
+            const senderName = showMsg.sender.card || showMsg.sender.nickname
             Object.assign(session, {
                 message_id: showMsg.message_id,
                 raw_msg: type === 'group' && senderName ? `${senderName}: ${raw}` : raw,

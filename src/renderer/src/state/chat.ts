@@ -1,6 +1,7 @@
 import { ChatInfoElem, MergeStackData } from '@renderer/function/elements/information'
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { useAuthStore } from './auth'
 
 export const useChatStore = defineStore('chat', () => {
     const chatInfo = ref<ChatInfoElem>({
@@ -20,12 +21,19 @@ export const useChatStore = defineStore('chat', () => {
     })
 
     const messageList = ref<any[]>([])
+    const ownGroupCard = computed(() => {
+        const { info, show } = chatInfo.value
+        if (show.type !== 'group') return undefined
+        const selfId = useAuthStore().loginInfo.uin
+        return info.me_info.card ?? info.group_members.find(member => String(member.user_id) === String(selfId))?.card
+    })
     const mergeMsgStack = ref<MergeStackData[]>([])
     const mergeMessageList = ref<any[] | undefined>(undefined)
     const mergeMessageImgList = ref<any[] | undefined>(undefined)
 
     return {
         chatInfo,
+        ownGroupCard,
         messageList,
         mergeMsgStack,
         mergeMessageList,

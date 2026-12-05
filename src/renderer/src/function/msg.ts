@@ -55,7 +55,8 @@ import { NotifyInfo } from './elements/system'
 import { Notify } from './notify'
 import { backend } from '@renderer/runtime/backend'
 import { cacheRecentMessages, readRecentMessages, recentChatKey } from './utils/recentMessages'
-import { dbSaveMessages, saveMessagesWithSideEffects } from './utils/localHistoryUtil'
+import { dbCacheImage, dbSaveMessages, saveMessagesWithSideEffects } from './utils/localHistoryUtil'
+import { imageSource, mergeSentMessage, sentImageKey } from './utils/messageImage'
 import {
     addDownloadTask,
     completeUploadTask,
@@ -436,6 +437,14 @@ const noticeFunctions = {
     group_recall: revokeMsg,
     friend_recall: revokeMsg,
     recall: revokeMsg,
+
+    group_card: (_, msg) => {
+        const { show, info } = useChatStore().chatInfo
+        if (show.type !== 'group' || String(show.id) !== String(msg.group_id) || typeof msg.card_new !== 'string') return
+        const member = info.group_members.find(item => String(item.user_id) === String(msg.user_id))
+        if (member) member.card = msg.card_new
+        if (String(useAuthStore().loginInfo.uin) === String(msg.user_id)) info.me_info.card = msg.card_new
+    },
 
     reaction: (_, msg) => {
         const like: Record<string, any> = { emoji_id: msg.code, count: msg.count }
@@ -1019,8 +1028,17 @@ const msgFunctions = {
                 const received = chatStore.messageList.find(item => item !== placeholder && String(item.message_id) === String(msg.message_id))
                 placeholder.message_id = msg.message_id
                 placeholder.fake_msg = false
+                if (!useSettingsStore().sysConfig.disable_local_history_image_cache) {
+                    getImageSegments(placeholder).forEach((image, index) => {
+                        const source = imageSource(image)
+                        if (!source?.startsWith('data:image/')) return
+                        const comma = source.indexOf(',')
+                        void dbCacheImage(authStore.loginInfo.uin, sentImageKey(msg.message_id, index),
+                            source.slice(5, source.indexOf(';')), source.slice(comma + 1))
+                    })
+                }
                 if (received) {
-                    Object.assign(placeholder, received)
+                    mergeSentMessage(placeholder, received)
                     chatStore.messageList.splice(chatStore.messageList.indexOf(received), 1)
                     return
                 }
@@ -1883,13 +1901,7 @@ function hasImageMessage(msg: any): boolean {
 function hasResolvableImageSource(msg: any): boolean {
     const imgs = getImageSegments(msg)
     if (imgs.length === 0) return false
-    return imgs.every((seg: any) => {
-        const url = typeof seg?.url === 'string' ? seg.url : ''
-        const file = typeof seg?.file === 'string' ? seg.file : ''
-        if (url.length > 0) return true
-        if (file.length > 0) return true
-        return false
-    })
+    return imgs.every(seg => imageSource(seg) !== undefined)
 }
 
 function shouldReplaceDuplicateMessage(existing: any, incoming: any): boolean {
@@ -1940,8 +1952,7 @@ function mergeMessagesByIdAndTime(current: any[], incoming: any[]): any[] {
                 if (idx !== undefined && shouldReplaceDuplicateMessage(merged[idx], msg)) {
                     const existing = merged[idx]
                     if (existing.fake_message_id && msg.post_type !== 'notice') {
-                        Object.assign(existing, msg)
-                        delete existing.fake_msg
+                        mergeSentMessage(existing, msg)
                     } else {
                         merged[idx] = msg
                     }
@@ -2358,7 +2369,10 @@ function updateSysInfo(
 // ==============================================================
 
 function formatMessageData(data: any, isGroup: boolean) {
-    const name = data.sender?.card && data.sender.card !== '' ? data.sender.card : data.sender?.nickname
+    const chat = useChatStore()
+    const ownCard = isGroup && String(data.group_id) === String(chat.chatInfo.show.id) &&
+        String(data.sender?.user_id) === String(useAuthStore().loginInfo.uin) ? chat.ownGroupCard : undefined
+    const name = (ownCard ?? data.sender?.card) || data.sender?.nickname
 
     return {
         message_id: data.message_id,

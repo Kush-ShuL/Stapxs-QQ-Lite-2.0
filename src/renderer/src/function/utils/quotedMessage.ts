@@ -24,11 +24,12 @@ export class QuoteRequestError extends Error {
 }
 
 function belongsToSession(raw: any, session: QuoteSession): boolean {
-    if (raw.message_type !== (session.type === 'group' ? 'group' : 'private')) return false
+    if (raw.message_type != null && raw.message_type !== (session.type === 'group' ? 'group' : 'private')) return false
     if (session.type === 'group') {
         // OneBot 11 get_msg does not require group_id; validate it when an adapter supplies it.
         return raw.group_id == null || String(raw.group_id) === String(session.id)
     }
+    if (raw.group_id != null && raw.message_type !== 'private') return false
     if (session.selfId == null) return true
     const peers = [raw.user_id, raw.target_id, raw.sender.user_id]
         .filter(value => value != null && String(value) !== String(session.selfId))
@@ -51,21 +52,30 @@ export async function requestQuotedMessage(options: {
     action: string
     call: (action: string, params: Record<string, unknown>, timeout: number) => Promise<any>
     normalize: (message: any) => Promise<any[]>
+    history?: (messageId: string | number) => Promise<QuotedMessage[]>
     isActive: () => boolean
 }): Promise<QuotedMessage | null> {
     if (!options.isActive()) return null
-    let response: any
+    const numericId = Number(options.id)
+    const messageId = /^-?\d+$/.test(options.id) && Number.isSafeInteger(numericId) ? numericId : options.id
     try {
-        const numericId = Number(options.id)
-        const messageId = /^-?\d+$/.test(options.id) && Number.isSafeInteger(numericId) ? numericId : options.id
-        response = await options.call(options.action, { message_id: messageId }, 10000)
+        const response = await options.call(options.action, { message_id: messageId }, 10000)
+        if (!options.isActive()) return null
+        const raw = validateResponse(response, options.id, options.session)
+        const [message] = await options.normalize(raw)
+        if (!options.isActive()) return null
+        if (message) return message
+        throw new QuoteRequestError('unavailable')
     } catch (error) {
+        if (!options.isActive()) return null
+        if (options.history) {
+            const page = await options.history(messageId)
+            if (!options.isActive()) return null
+            const original = page.find(msg => String(msg.message_id) === options.id && msg.sender && belongsToSession(msg, options.session))
+            if (original) return original
+        }
         throw new QuoteRequestError(error instanceof Error && 'echo' in error ? 'timeout' : 'unavailable')
     }
-    if (!options.isActive()) return null
-    const raw = validateResponse(response, options.id, options.session)
-    const messages = await options.normalize(raw)
-    return options.isActive() ? messages[0] : null
 }
 
 type QuoteJob = {

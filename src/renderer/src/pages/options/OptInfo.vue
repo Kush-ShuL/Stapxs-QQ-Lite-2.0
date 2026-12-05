@@ -29,7 +29,7 @@
                     <label for="opt-info-group-card">{{ $t('我的群昵称') }}</label>
                     <span>{{ $t('￡爺↘僞ηι慹著彡') }}</span>
                 </div>
-                <input id="opt-info-group-card" v-model="chatStore.chatInfo.info.me_info.card" class="ss-input"
+                <input id="opt-info-group-card" :value="chatStore.ownGroupCard" class="ss-input"
                     style="width: 150px" type="text" @change="setGroupCard">
             </div>
             <div class="opt-item">
@@ -97,7 +97,7 @@
      * @param event 按键事件
      */
     function setGroupCard(event: Event) {
-        emit('update_mumber_card', event, chatStore.chatInfo.info.me_info)
+        emit('update_mumber_card', event, { user_id: authStore.loginInfo.uin, card: chatStore.ownGroupCard })
     }
 
     /**
