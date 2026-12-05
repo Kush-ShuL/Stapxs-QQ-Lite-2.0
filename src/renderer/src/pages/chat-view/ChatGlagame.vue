@@ -455,10 +455,9 @@ function selectChoice(item: string) {
     onLoading.value = false
     dataList.value = []
 
-    const input = (document.getElementById( 'main-input') as HTMLTextAreaElement | HTMLInputElement) ??
-            (document.getElementById( 'main-input-ex') as HTMLTextAreaElement | HTMLInputElement)
+    const input = document.getElementById('main-input')
     if (input) {
-        input.value = item
+        input.textContent = item
         input.dispatchEvent(new Event('input', { bubbles: true }))
         input.focus()
     }

@@ -142,7 +142,6 @@
                 <font-awesome-icon :icon="['fas', 'expand']" />
                 <div>
                     <label for="opt-view-chat-more-blur">{{ $t('透明模式') }}</label>
-                    <span>{{ $t('透明超级加倍！在界面上使用更泛滥的透明和模糊') }}</span>
                 </div>
                 <label class="ss-switch">
                     <input id="opt-view-chat-more-blur" v-model="settingsStore.sysConfig.chat_more_blur"
@@ -151,6 +150,18 @@
                         <div />
                     </div>
                 </label>
+            </div>
+            <div v-if="settingsStore.sysConfig.chat_more_blur && backend.type === 'tauri' && backend.platform === 'win32'" class="opt-item">
+                <div :class="checkDefault('backdrop_blur')" />
+                <font-awesome-icon :icon="['fas', 'sliders']" />
+                <div><label for="opt-backdrop-blur">{{ $t('模糊强度') }}</label></div>
+                <div class="ss-range" :style="{ '--range-precent': (settingsStore.sysConfig.backdrop_blur / 32 * 100) + '%' }">
+                    <input id="opt-backdrop-blur" v-model.number="settingsStore.sysConfig.backdrop_blur"
+                        type="range" min="0" max="32" step="1" name="backdrop_blur"
+                        @input="previewBackdropBlur" @change="Option.save('backdrop_blur', settingsStore.sysConfig.backdrop_blur)">
+                    <div />
+                    <span>{{ settingsStore.sysConfig.backdrop_blur }} px</span>
+                </div>
             </div>
             <div v-if="settingsStore.sysConfig.chat_more_blur && backend.platform === 'darwin' && Number(backend.release.split(' ')[1].split('.')[0]) >= 26" class="opt-item">
                 <div :class="checkDefault('glass_effect')" />
@@ -891,6 +902,12 @@ function removeBackground() {
 /**
  * 切换 Glass Effect
  */
+function previewBackdropBlur(event: Event) {
+    const radius = (event.target as HTMLInputElement).valueAsNumber
+    document.documentElement.style.setProperty('--window-blur', radius + 'px')
+    void backend.call(undefined, 'win:setBackdropBlur', false, { radius })
+}
+
 function glassEffectToggle(event: Event) {
     const sender = event.target as HTMLInputElement
 

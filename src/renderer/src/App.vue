@@ -307,6 +307,7 @@
 
 <script setup lang="ts">
 import Spacing from 'spacingjs/src/spacing'
+import { saveRecentSessions } from './function/utils/sessionUtil'
 import Option from '@renderer/function/option'
 import Umami from '@stapxs/umami-logger-typescript'
 import * as App from './function/utils/appUtil'
@@ -706,6 +707,7 @@ function changeChat(data: BaseChatInfoElem) {
             },
         },
     }
+    chatStore.mergeMsgStack.length = 0
     chatStore.mergeMessageList = undefined // 清空合并转发缓存
     uiStore.nowGetHistory = false // 切换会话后，旧会话的分页请求不能阻止新会话加载
     uiStore.canLoadHistory = true // 重置终止加载标志
@@ -1090,6 +1092,7 @@ onMounted(() => {
         }
         // 其他状态监听
         watch(() => contactStore.baseOnMsgList, () => {
+            if (loginInfo.status) saveRecentSessions(authStore.loginInfo.uin, contactStore.baseOnMsgList, backend.type !== 'tauri')
             // macOS：刷新 Touch Bar 列表
             if (backend.isDesktop()) {
                 const list = [] as
@@ -1119,8 +1122,8 @@ onMounted(() => {
         if(backend.platform == 'web') {
             document.title = title + '- Stapxs QQ Lite'
         } else {
-            document.title = title
-            backend.call(undefined, 'win:setTitle', false, title)
+            document.title = 'Stapxs QQ Lite'
+            backend.call(undefined, 'win:setTitle', false, document.title)
         }
     }
     // 页面关闭前

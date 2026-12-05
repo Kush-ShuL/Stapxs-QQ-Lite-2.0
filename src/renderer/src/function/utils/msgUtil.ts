@@ -1,3 +1,4 @@
+import { decodeCQ, encodeCQ } from './cqCode'
 import jp from 'jsonpath'
 import app from '@renderer/main'
 import anime from 'animejs'
@@ -9,6 +10,7 @@ import { v4 as uuid } from 'uuid'
 import { Connector } from '@renderer/function/connect'
 import {
     BotMsgType,
+    type MsgItemElem,
     UserFriendElem,
     UserGroupElem,
 } from '../elements/information'
@@ -76,6 +78,11 @@ export function getMsgData(
                                 }
                             }
                         })
+                        if (name === 'message_list' || name === 'forward_msg') {
+                            itemObj.emoji_like = item.emoji_like ?? item.likes
+                            itemObj.user_id ??= item.user_id
+                            itemObj.seq_id ??= item.seq_id ?? item.message_seq ?? item.real_seq ?? item.seq
+                        }
                         backList.push(itemObj)
                     })
                     back = backList
@@ -171,40 +178,16 @@ export function parseMsgList(
     } else {
         uiStore.msgType = BotMsgType.Array
     }
-    // 消息类型的特殊处理
-    switch (uiStore.msgType) {
-        case BotMsgType.CQCode: {
-            // 这儿会默认处理成 oicq2 的格式，所以 CQCode 消息请使用 oicq2 配置文件修改
-            for (let i = 0; i < list.length; i++) {
-                list[i] = parseCQ(list[i])
-            }
-            break
-        }
-        case BotMsgType.Array: {
-            // 非扁平化消息体，这儿会取 _type 后半段的 JSON Path 将结果并入 message
-            for (let i = 0; i < list.length; i++) {
-                let msgList = list[i].message
-                if (msgList == undefined) {
-                    msgList = list[i].content
-                }
-                if (!Array.isArray(msgList)) {
-                    continue
-                }
-                for (let j = 0; j < msgList.length; j++) {
-                    const data = getMsgData(
-                        'message_list_message',
-                        msgList[j],
-                        map,
-                    )
-                    // 如果 data 里有 type 字段，改成 type_item
-                    if (data[0] && data[0]['type'] != undefined) {
-                        data[0]['type_item'] = data[0]['type']
-                        delete data[0]['type']
-                    }
-                    if (data != undefined && data.length == 1) {
-                        msgList[j] = Object.assign(msgList[j], data[0])
-                    }
-                }
+    for (const item of list) {
+        if (typeof item.message === 'string') {
+            parseCQ(item)
+        } else if (Array.isArray(item.message)) {
+            for (const segment of item.message) {
+                const fields = getMsgData('message_list_message', segment, map)?.[0]
+                if (!fields || typeof fields !== 'object') continue
+                const { type, ...values } = fields
+                Object.assign(segment, values)
+                if (type !== undefined) segment.type_item = type
             }
         }
     }
@@ -222,7 +205,7 @@ export function parseMsgList(
                     }
                     content.forEach((item: any) => {
                         if (item.type == type) {
-                            item[key] = jp.query(item, value as string)[0]
+                            item[key] ??= jp.query(item, value as string)[0]
                         }
                         // 顺便把没用的 data 删了，这边要注意 item.data 必须是个对象
                         // 因为有些消息类型的 data 就叫 data
@@ -251,7 +234,8 @@ export function getMsgRawTxt(data: any): string {
     const { $t } = app.config.globalProperties
     const chatStore = useChatStore()
 
-    const message = data.message as [{ [key: string]: any }]
+    if (data.notice_type?.includes('recall')) return $t('消息已撤回')
+    const message = typeof data.message === 'string' ? decodeCQ(data.message) : data.message ?? []
     const fromId = data.group_id ?? data.user_id
     let back = ''
     for (let i = 0; i < message.length; i++) {
@@ -276,6 +260,7 @@ export function getMsgRawTxt(data: any): string {
                                 break
                             }
                         }
+                        back += '@' + (message[i].qq ?? '')
                         break
                     }
                 // eslint-disable-next-line
@@ -286,6 +271,10 @@ export function getMsgRawTxt(data: any): string {
                     break
                 case 'forward':
                     back += '[' + $t('聊天记录') + ']'
+                    break
+                case 'inline_keyboard':
+                case 'keyboard':
+                    back += '[' + $t('按钮') + ']'
                     break
                 case 'face':
                     back += '[' + $t('表情') + ']'
@@ -304,7 +293,7 @@ export function getMsgRawTxt(data: any): string {
                     back += '[' + $t('视频') + ']'
                     break
                 case 'file':
-                    back += '[' + $t('文件') + ']' + message[i].name
+                    back += '[' + $t('文件') + ']' + (message[i].name ?? message[i].file_name ?? '')
                     break
                 case 'json': {
                     try {
@@ -338,85 +327,14 @@ export function getMsgRawTxt(data: any): string {
  * @param data
  * @returns CQCode 字符串
  */
-export function parseJSONCQCode(data: any) {
-    let back = ''
-    data.forEach((item: any) => {
-        if (item.type != 'text') {
-            let body = '[CQ:' + item.type + ','
-            Object.keys(item).forEach((key: any) => {
-                body += `${key}=${item[key]},`
-            })
-            body = body.substring(0, body.length - 1) + ']'
-            back += body
-        } else {
-            back += item.text
-        }
-    })
-    return back
+export function parseJSONCQCode(data: MsgItemElem[]) {
+    return encodeCQ(data)
 }
 
-/**
- * 将扁平的 CQCode 消息处理成消息对象
- * @param msg CQCode 消息
- * @returns 消息对象
- */
 export function parseCQ(data: any) {
-    let msg = data.message as string
-    // 将纯文本也处理为 CQCode 格式
-    // PS：这儿不用担心方括号本身，go-cqhttp 会把它转义掉
-    let reg = /^[^\]]+?\[|\].+\[|\][^[]+$|^[^[\]]+$/g
-    const textList = msg.match(reg)
-    if (textList !== null) {
-        textList.forEach((item) => {
-            item = item.replace(']', '').replace('[', '')
-            msg = msg.replace(item, `[CQ:text,text=${item}]`)
-        })
-    }
-    // 拆分 CQCode
-    reg = /\[.+?\]/g
-    msg = msg.replaceAll('\n', '\\n')
-    const list = msg.match(reg)
-    // 处理为 object
-    const back: { [ket: string]: any }[] = []
-    reg = /\[CQ:([^,]+),(.*)\]/g
-    if (list !== null) {
-        list.forEach((item) => {
-            if (item.match(reg) !== null) {
-                const info: { [key: string]: any } = { type: RegExp.$1 }
-                RegExp.$2.split(',').forEach((key: string) => {
-                    const kv = [] as string[]
-                    kv.push(key.substring(0, key.indexOf('=')))
-                    // 对 html 转义字符进行反转义
-                    const a = document.createElement('a')
-                    a.innerHTML = key.substring(key.indexOf('=') + 1)
-                    kv.push(a.innerText)
-                    info[kv[0]] = kv[1]
-                })
-                // 对文本消息特殊处理
-                if (info.type == 'text') {
-                    info.text = RegExp.$2
-                        .substring(RegExp.$2.lastIndexOf('=') + 1)
-                        .replaceAll('\\n', '\n')
-                    // 对 html 转义字符进行反转义
-                    const a = document.createElement('a')
-                    a.innerHTML = info.text
-                    info.text = a.innerText
-                }
-                // 对回复消息进行特殊处理
-                if (info.type == 'reply') {
-                    data.source = {
-                        user_id: info.user_id,
-                        seq: info.seq,
-                        message: info.message,
-                    }
-                } else {
-                    back.push(info)
-                }
-            }
-        })
-    }
-    logger.debug('解析 CQ 消息结果: ' + JSON.stringify(back))
-    data.message = back
+    data.message = decodeCQ(data.message)
+    const reply = data.message.find((segment: MsgItemElem) => segment.type === 'reply')
+    if (reply) data.source = { user_id: reply.user_id, seq: reply.seq, message: reply.message }
     return data
 }
 
@@ -438,20 +356,20 @@ export function sendMsgRaw(
     const chatStore = useChatStore()
     const authStore = useAuthStore()
     const contactStore = useContactStore()
-    const uiStore = useUIStore()
     // 如果消息为空则不发送
-    if (msg == undefined || msg == '' || (Array.isArray(msg) && msg.length == 0)) {
+    const segments = typeof msg === 'string' ? decodeCQ(msg) : msg
+    if (!segments?.some(item => item.type !== 'reply' && (item.type !== 'text' || item.text?.trim()))) {
         return
     }
     // 预发送消息
     // 将消息构建为完整消息体先显示出去
     const msgUUID = uuid()
     if (preShow) {
-        const preShowMsg = JSON.parse(JSON.stringify(msg));
+        const preShowMsg = JSON.parse(JSON.stringify(segments))
         preShowMsg.forEach((item: any) => {
             // 对 base64 图片做特殊处理
             if (item.type == 'image') {
-                if (item.file.startsWith('base64://')) {
+                if (item.file?.startsWith('base64://')) {
                     const b64Str = (item.file as string).substring(9)
                     item.url = 'data:image/png;base64,' + b64Str
                 } else {
@@ -460,7 +378,6 @@ export function sendMsgRaw(
             }
         })
         const showMsg = {
-            revoke: true,
             fake_msg: true,
             message_id: msgUUID,
             fake_message_id: msgUUID,       // 用来作为这条消息的唯一标识，防止 message_id 刷新导致的闪烁
@@ -500,23 +417,10 @@ export function sendMsgRaw(
         }
     }
     // 检查消息体是否需要处理
-    if (uiStore.msgType == BotMsgType.Array) {
-        if (msg && typeof msg != 'string') {
-            const newMsg = [] as any
-            msg.forEach((item) => {
-                const newResult = {} as { [key: string]: any }
-                newResult.type = item.type
-                newResult.data = item
-                delete newResult.data.type
-                // 特殊处理，如果 newResult.data 里有 _type 字段，给它改成 type
-                if (newResult.data._type != undefined) {
-                    newResult.data.type = newResult.data._type
-                    delete newResult.data._type
-                }
-                newMsg.push(newResult)
-            })
-            msg = newMsg
-        }
+    if (Array.isArray(msg)) {
+        msg = msg.map(({ type, _type, ...data }) => ({
+            type, data: _type === undefined ? data : { ...data, type: _type },
+        }))
     }
     if (msg !== undefined && msg.length > 0) {
         if (authStore.jsonMap.name === 'Lagrange.OneBot') {

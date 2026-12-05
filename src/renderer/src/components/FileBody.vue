@@ -7,7 +7,7 @@
 
 <template>
     <div :class="(item.folder_id ? ' folder' : '') + (item.items && item.items.length > 0 ? ' open' : '')"
-        @click="loadFileDir(item)">
+        @click.stop="loadFileDir(item)">
         <font-awesome-icon v-if="item.folder_id" :icon="['fas', 'folder']" />
         <font-awesome-icon v-else :icon="['fas', 'file']" />
         <div class="main">
@@ -21,8 +21,8 @@
                         day: 'numeric',
                     }).format(new Date((item.create_time ?? item.upload_time) * 1000)) : '-'
                 }}</span>
-                <span v-if="!item.dead_time && item.dead_time">{{
-                    item.dead_time - item.create_time / 86400 - 1 + $t('天后')
+                <span v-if="item.dead_time > 0">{{
+                    $t('到期日期') + ' ' + new Date(item.dead_time * 1000).toLocaleDateString(trueLang)
                 }}</span>
                 <span v-if="item.folder_id">{{
                     $t('共 {num} 个文件', { num: item.count })
@@ -31,15 +31,14 @@
             </div>
         </div>
         <template v-if="item.file_id">
-            <div class="download"
-                @click="getFile(item)">
-                <font-awesome-icon :icon="['fas', 'angle-down']" />
-            </div>
+            <button type="button" class="download" :aria-label="$t('下载') + ' ' + item.file_name" @click.stop="getFile(item)">
+                {{ $t('下载') }}
+            </button>
         </template>
         <div v-show="item.show_items !== false && item.items !== undefined"
             :class="(item.items !== undefined ? 'sub_file ' : '') + 'group-files'">
             <div v-for="sub_item in item.items"
-                :key="'sub_file-' + sub_item.file_id">
+                :key="'sub_file-' + ('folder_id' in sub_item ? sub_item.folder_id : sub_item.file_id)">
                 <FileBody :chat="chat"
                     :item="(sub_item as GroupFileElem & GroupFileFolderElem)"
                     :parent="item.folder_id" />
@@ -88,7 +87,7 @@
 
     const trueLang = getTrueLang()
     const getSize = getSizeFromBytes
-    const toHtml = escape2Html
+    const toHtml = (value?: string) => escape2Html(value ?? '')
 
     /**
      * 下载文件（获取文件下载地址并下载）

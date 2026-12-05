@@ -1,5 +1,13 @@
 #app {
     background: none !important;
+    --composer-background: rgba(var(--color-card-rgb), 0.64);
+}
+
+html.transparent-window, html.transparent-window body {
+    background: transparent !important;
+}
+.transparent-window #app {
+    background: rgba(var(--color-bg-rgb), 0.28) !important;
 }
 
 ::-webkit-scrollbar {
@@ -12,7 +20,7 @@
 .pop-box-body {
     background-color: rgba(var(--color-card-rgb), 0.3);
     box-shadow: 0 0 3px var(--color-shader);
-    backdrop-filter: blur(20px);
+    backdrop-filter: blur(var(--window-blur, 20px));
 }
 .pop-box-body > div.button {
     background: rgba(var(--color-card-1-rgb), 0.5);
@@ -32,7 +40,7 @@
 .friend-body.onmenu,
 .friend-body:hover {
     background: rgba(var(--color-card-2-rgb), 0.7) !important;
-    backdrop-filter: blur(20px);
+    backdrop-filter: blur(var(--window-blur, 20px));
 }
 .friend-body > svg {
     background: var(--color-main);
@@ -52,12 +60,12 @@
 .sys-not-pan > div:first-child {
     background: rgba(var(--color-card-rgb), 0.3);
     box-shadow: 0 0 3px var(--color-shader);
-    backdrop-filter: blur(20px);
+    backdrop-filter: blur(var(--window-blur, 20px));
 }
 
 .chat-pan > div.new-msg > div {
     background: rgba(var(--color-card-1-rgb), 0.4);
-    backdrop-filter: blur(15px);
+    backdrop-filter: blur(var(--window-blur, 15px));
 }
 
 .merge-pan.show > div:first-child {
@@ -66,7 +74,7 @@
 .merge-pan > div:last-child {
     background: rgba(var(--color-card-rgb), 0.5);
     box-shadow: 0 0 3px var(--color-shader);
-    backdrop-filter: blur(20px);
+    backdrop-filter: blur(var(--window-blur, 20px));
 }
 
 .sys-not-list > div {
@@ -75,7 +83,7 @@
 
 .chat-info {
     background-color: rgba(var(--color-card-rgb), 0.5);
-    backdrop-filter: blur(20px);
+    backdrop-filter: blur(var(--window-blur, 20px));
 }
 .chat-info-tab > div:first-child {
     background: transparent;
@@ -83,7 +91,7 @@
 .forward-pan > div.card {
     background: rgba(var(--color-card-rgb), 0.5);
     box-shadow: 0 0 3px var(--color-shader);
-    backdrop-filter: blur(20px);
+    backdrop-filter: blur(var(--window-blur, 20px));
 }
 .forward-pan > div.bg {
     background: unset;
@@ -91,21 +99,16 @@
 
 .user-config {
     background: rgba(var(--color-card-rgb), 0.7);
-    backdrop-filter: blur(25px);
+    backdrop-filter: blur(var(--window-blur, 25px));
 }
 .chat-info-base {
     background: rgba(var(--color-card-1-rgb), 0.8);
-    backdrop-filter: blur(25px);
+    backdrop-filter: blur(var(--window-blur, 25px));
 }
 
-.chat-pan > div.more > div:nth-child(2) > div {
-    background: rgba(var(--color-card-2-rgb), 0.5);
-    box-shadow: 0 0 3px var(--color-shader);
-    backdrop-filter: blur(20px);
-}
 .more-detail > div {
     background: rgba(var(--color-card-2-rgb), 0.7);
-    backdrop-filter: blur(20px);
+    backdrop-filter: blur(var(--window-blur, 20px));
 }
 .more-detail > div.space {
      backdrop-filter: unset;
@@ -115,15 +118,15 @@
 }
 .message-body > div {
     background: rgba(var(--color-card-rgb), 0.5);
-    backdrop-filter: blur(20px);
+    backdrop-filter: blur(var(--window-blur, 20px));
 }
 .msg-menu-body {
     background: rgba(var(--color-bg-rgb), 0.3);
-    backdrop-filter: blur(10px);
+    backdrop-filter: blur(var(--window-blur, 10px));
 }
 .message.selected {
     background: #00000010;
-    backdrop-filter: blur(5px);
+    backdrop-filter: blur(var(--window-blur, 5px));
 }
 
 .msg-replay {
@@ -138,7 +141,7 @@
 .search-tag,
 .img-pan {
     background-color: rgba(var(--color-card-rgb), 0.5);
-    backdrop-filter: blur(15px);
+    backdrop-filter: blur(var(--window-blur, 15px));
 }
 .base-face > div,
 .face-stickers > img,
@@ -221,18 +224,18 @@
 .global-session-search-bar {
     background-color: rgba(var(--color-card-rgb), 0.3);
     box-shadow: 0 0 3px var(--color-shader);
-    backdrop-filter: blur(20px);
+    backdrop-filter: blur(var(--window-blur, 20px));
 }
 
 .qzone-view-header a,
 .create-qzone,
 .qzone-feed-load-state {
     background: rgba(var(--color-card-rgb), 0.8) !important;
-    backdrop-filter: blur(10px);
+    backdrop-filter: blur(var(--window-blur, 10px));
 }
 .qzone-feed-card {
     background: rgba(var(--color-card-rgb), 0.6);
-    backdrop-filter: blur(10px);
+    backdrop-filter: blur(var(--window-blur, 10px));
 }
 
 @media (max-width: 700px) {
@@ -243,6 +246,6 @@
 
 @media (max-width: 500px) {
     .chat-pan {
-        backdrop-filter: blur(10px);
+        backdrop-filter: blur(var(--window-blur, 10px));
     }
 }

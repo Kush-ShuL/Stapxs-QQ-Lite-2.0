@@ -1,4 +1,6 @@
 mod commands;
+#[cfg(target_os = "windows")]
+mod backdrop;
 
 use commands::db::DbState;
 use std::collections::HashMap;
@@ -245,6 +247,7 @@ pub fn run() {
             commands::win::win_set_title,
             commands::win::win_relaunch,
             commands::win::win_start_drag,
+            commands::win::win_set_backdrop_blur,
             commands::opt::opt_get_system_info,
             commands::opt::opt_store,
             commands::opt::opt_save_all,
@@ -401,8 +404,13 @@ fn create_window(app: &mut tauri::App) -> tauri::Result<tauri::WebviewWindow> {
         let major_id = version.major;
         let build_id = version.build;
         let _ = window.set_decorations(false);
-        if(major_id == 10) {
-            if(build_id >= 21996) {
+        if major_id == 10 {
+            if chat_more_blur {
+                let radius = store.get("backdrop_blur").and_then(|v| v.as_f64()).unwrap_or(12.0);
+                if let Err(error) = backdrop::install(window.hwnd()?, radius as f32) {
+                    log::warn!("原生背景模糊不可用: {error}");
+                }
+            } else if build_id >= 21996 {
                 window_vibrancy::apply_mica(&window, None);
             } else {
                 window_vibrancy::apply_acrylic(&window, Some((18, 18, 18, 125)));

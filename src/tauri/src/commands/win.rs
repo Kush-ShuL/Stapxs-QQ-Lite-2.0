@@ -68,3 +68,17 @@ pub fn win_start_drag(app_handle: tauri::AppHandle) {
     let window = app_handle.get_webview_window("main").unwrap();
     let _ = window.start_dragging();
 }
+
+#[command]
+pub async fn win_set_backdrop_blur(window: tauri::Window, radius: f32) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        window.run_on_main_thread(move || {
+            let _ = tx.send(crate::backdrop::set_radius(radius).map_err(|e| e.to_string()));
+        }).map_err(|e| e.to_string())?;
+        rx.await.map_err(|e| e.to_string())?
+    }
+    #[cfg(not(target_os = "windows"))]
+    { let _ = (window, radius); Ok(()) }
+}

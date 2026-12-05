@@ -152,7 +152,7 @@ export function msgToRecord(msg: any): LocalMsgRecord | null {
     const messageId = msg.message_id
     if (!messageId) return null
 
-    const chatId: number = msg.infoList.group_id ?? msg.infoList.target_id
+    const chatId: number = msg.infoList?.group_id ?? msg.infoList?.target_id
     if (chatId == null) return null
 
     const chatType: string =
@@ -176,7 +176,7 @@ export function msgToRecord(msg: any): LocalMsgRecord | null {
         time: Number(msg.time),
         message: messageSerialized,
         raw_message: rawMessage,
-        revoked: false,
+        revoked: msg.revoked === true,
     }
 }
 
@@ -220,7 +220,7 @@ export async function saveMessagesWithSideEffects(selfId: string | number, msgs:
 }
 
 /**
- * 获取某会话最新 n 条本地消息（正序，revoked 消息不包含）。
+ * 获取某会话最新 n 条本地消息（正序，包含撤回标记）。
  *
  * @returns 消息段数组已反序列化的消息对象数组，出错或非 Tauri 返回空数组
  */
@@ -464,6 +464,14 @@ async function cacheSingleImage(selfId: string | number, url: string): Promise<v
  */
 function deserializeRecord(record: LocalMsgRecord): any {
     const authStore = useAuthStore()
+    if (record.revoked) {
+        const group = record.chat_type === 'group'
+        return {
+            message_id: record.message_id, time: record.time, message: [], post_type: 'notice', sub_type: 'recall',
+            notice_type: group ? 'group_recall' : 'friend_recall',
+            ...(group ? { group_id: record.chat_id } : { user_id: record.chat_id }),
+        }
+    }
     const message = deserializeMsgSegments(record.message)
 
     // 判断是否为自己发送的消息，还原 post_type

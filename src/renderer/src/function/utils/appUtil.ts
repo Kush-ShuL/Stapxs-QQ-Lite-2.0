@@ -44,6 +44,7 @@ import {
     Ref,
 } from 'vue'
 import { sendMsgRaw } from './msgUtil'
+import { readRecentMessages, recentChatKey, mergeRecentMessages } from './recentMessages'
 import { dbGetLatest } from './localHistoryUtil'
 import {
     createHistoryEcho,
@@ -126,24 +127,15 @@ export async function loadHistory(info: BaseChatInfoElem) {
     uiStore.loadHistoryFail = false
     uiStore.historyBeforeTime = undefined
 
-    // 本地有数据时立即显示，同时仍发网络请求以获取最新消息（避免遗漏）
-    if (
-        settingsStore.sysConfig.enable_local_history &&
-        settingsStore.sysConfig.mixed_load_messages !== false
-    ) {
-        const localMsgs = await dbGetLatest(
-            authStore.loginInfo.uin,
-            info.id,
-            20,
-        )
-        if (!historyRequestTracker.isActive(
-            request.generation,
-            chatStore.chatInfo.show,
-        )) return
-
-        if (localMsgs.length > 0) {
-            chatStore.messageList = localMsgs
-        }
+    const key = recentChatKey(authStore.loginInfo.uin, info.type, info.id)
+    const active = () => historyRequestTracker.isActive(request.generation, chatStore.chatInfo.show)
+    const restore = (messages: any[]) => {
+        if (!active() || !messages.length) return
+        chatStore.messageList = mergeRecentMessages(messages, chatStore.messageList)
+    }
+    void readRecentMessages(key).then(restore)
+    if (settingsStore.sysConfig.enable_local_history && settingsStore.sysConfig.mixed_load_messages !== false) {
+        void dbGetLatest(authStore.loginInfo.uin, info.id, 20).then(restore)
     }
 
     if (!historyRequestTracker.isActive(
@@ -873,6 +865,10 @@ export async function loadAppendStyle() {
     }
 
     if (option.get('chat_more_blur')) {
+        if (platform === 'win32') {
+            document.documentElement.classList.add('transparent-window')
+            document.documentElement.style.setProperty('--window-blur', (option.get('backdrop_blur') ?? 12) + 'px')
+        }
         import('@renderer/assets/css/append/append_full_vibrancy.css').then(() => {
             logger.info('完全透明 UI 附加样式加载完成')
         })

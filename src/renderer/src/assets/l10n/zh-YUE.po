@@ -138,8 +138,8 @@ msgstr "未 support 到嘅訊息"
 msgid "预览图片"
 msgstr "圖片 preview"
 
-msgid "一个兼容 OneBot 的非官方网页版 QQ 客户端"
-msgstr "一個同 OneBot 相容嘅非官方網頁 QQ client"
+msgid "一个兼容 OneBot 的非官方 QQ 客户端"
+msgstr "一個同 OneBot 相容嘅非官方 QQ client"
 
 msgid "联系人"
 msgstr "聯絡人"
@@ -623,6 +623,37 @@ msgstr "背景圖片"
 
 msgid "嘿嘿嘿（痴呆"
 msgstr "SS：嘿嘿嘿（cs"
+
+msgid "输入消息"
+msgstr "輸入訊息"
+
+msgid "更多功能"
+msgstr "更多功能"
+
+msgid "发送失败"
+msgstr "傳送失敗"
+
+
+msgid "表态"
+msgstr "表態"
+
+msgid "全部表态"
+msgstr "全部表態"
+
+msgid "表态失败"
+msgstr "表態失敗"
+
+msgid "按钮"
+msgstr "按鈕"
+
+msgid "按钮暂不可用"
+msgstr "按鈕暫時用唔到"
+
+msgid "操作失败"
+msgstr "操作失敗"
+
+msgid "模糊强度"
+msgstr "模糊強度"
 
 msgid "背景模糊"
 msgstr "背景模糊"

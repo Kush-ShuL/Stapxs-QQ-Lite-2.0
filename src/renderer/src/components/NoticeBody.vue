@@ -9,8 +9,8 @@
     <div :id="'notice-' + id"
         class="note">
         <div v-if="data.notice_type && data.notice_type.indexOf('recall') >= 0" class="note-recall note-base">
-            <a>{{ info.name }}</a>
-            <span>{{ $t('撤回了一条消息') }}</span>
+            <a v-if="data.operator_id || data.user_id">{{ isMe(data.operator_id ?? data.user_id) ? $t('你') : getName(data.operator_id ?? data.user_id) }}</a>
+            <span>{{ data.operator_id || data.user_id ? $t('撤回了一条消息') : $t('消息已撤回') }}</span>
             <div />
             <a
                 v-if="data.originMsg"
@@ -80,10 +80,11 @@
     const info = ref(props.data) as { [key: string]: any }
 
     function isMe(id: number) {
-        return authStore.loginInfo.uin === id
+        return String(authStore.loginInfo.uin) === String(id)
     }
 
     function getName(id: number) {
+        if (chatStore.chatInfo.show.type !== 'group') return chatStore.chatInfo.show.name
         const back = chatStore.chatInfo.info.group_members.filter(
             (item) => {
                 return item.user_id === id
@@ -126,34 +127,6 @@
             height: number
         } | null
         windowInfo = await backend.call(undefined, 'win:getWindowInfo', true)
-        // 补全撤回者信息
-        if (
-            info.value.notice_type &&
-            info.value.notice_type.indexOf('recall') >= 0
-        ) {
-            if (chatStore.chatInfo.show.type === 'group') {
-                const id = info.value.operator_id
-                // 寻找群成员信息
-                if (chatStore.chatInfo.info.group_members !== undefined) {
-                    const back =
-                        chatStore.chatInfo.info.group_members.filter(
-                            (item) => {
-                                return item.user_id === Number(id)
-                            },
-                        )
-                    if (back.length === 1) {
-                        info.value.name =
-                            back[0].card === '' || back[0].card == null? back[0].nickname: back[0].card
-                    } else {
-                        info.value.name = id
-                    }
-                } else {
-                    info.value.name = id
-                }
-            } else {
-                info.value.name = chatStore.chatInfo.show.name
-            }
-        }
         // poke 通知创建对应的动画
         // PS：只有最后一条 poke 通知会触发动画，避免反复触发动画
         if (info.value.sub_type === 'poke' && info.value.pokeMe &&

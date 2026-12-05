@@ -169,86 +169,6 @@ input {
     bottom: 0px;
     width: 100%;
 }
-.chat-pan > div.more > div:nth-child(2) {
-    align-items: end;
-    display: flex;
-    padding: 20px;
-}
-.chat-pan > div.more > div:nth-child(2) > div {
-    background: var(--color-card-1);
-    border-radius: 7px;
-}
-.chat-pan > div.more > div:nth-child(2) > div:first-child {
-    margin-right: 20px;
-    cursor: pointer;
-    height: 50px;
-    width: 50px;
-}
-.chat-pan > div.more > div:nth-child(2) > div:first-child > svg {
-    color: var(--color-font-1);
-    margin: 15px;
-    height: 20px;
-    width: 20px;
-}
-.chat-pan > div.more > div:nth-child(2) > div:nth-child(2) {
-    align-items: center;
-    display: flex;
-    flex: 1;
-}
-.chat-pan > div.more > div:nth-child(2) > div:nth-child(2) > form {
-    align-items: center;
-    display: flex;
-    flex: 1;
-}
-.chat-pan > div.more > div:nth-child(2) > div > form {
-    width: 100%;
-}
-.chat-pan > div.more > div:nth-child(2) > div > form > input {
-    padding-top: 0 !important;
-    height: 50px !important;
-    margin: 0 !important;
-}
-.chat-pan > div.more > div:nth-child(2) > div > form > input,
-.chat-pan > div.more > div:nth-child(2) > div > form > textarea {
-    width: calc(100% - 40px);
-    color: var(--color-font);
-    background: transparent;
-    border-radius: 7px;
-    font-size: 0.85rem;
-    line-height: 20px;
-    max-height: 40vh;
-    min-height: 20px;
-    padding: 0 20px;
-    margin: 10px 0;
-    height: 20px;
-    resize: none;
-    border: 0;
-}
-.chat-pan > div.more > div:nth-child(2) > div > form > input:disabled,
-.chat-pan > div.more > div:nth-child(2) > div > form > textarea:disabled {
-    background: var(--color-card);
-    outline: 1px solid var(--color-card-2);
-    color: var(--color-font-2);
-    opacity: 0.7;
-    text-align: center;
-    font-size: 0.8rem;
-}
-.chat-pan > div.more > div:nth-child(2) > div > div {
-    border-radius: 7px;
-    cursor: pointer;
-    height: 40px;
-    margin: 5px;
-    width: 40px;
-}
-.chat-pan > div.more > div:nth-child(2) > div > div:hover {
-    background: var(--color-card-2);
-}
-.chat-pan > div.more > div:nth-child(2) > div svg {
-    color: var(--color-font-1);
-    width: 20px;
-    height: 20px;
-    margin: 10px;
-}
 .chat-pan > div.loading {
     background: var(--color-card-1);
     margin: -10px 15px 15px 15px;
@@ -410,17 +330,24 @@ input {
 }
 
 .msg-menu {
-	pointer-events: none;
-    position: absolute;
-    overflow: hidden;
-    height: calc(100% - var(--safe-area-bottom)) !important;
-    top: 0;
-    width: 100%;
+    pointer-events: none;
+    position: fixed;
+    inset: 0;
     z-index: 30;
 }
-.msg-menu.withBar {
-    height: calc(100% + 40px);
-    margin-top: -40px;
+#msgMenu {
+    position: relative;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: none;
+    max-height: calc(100% - 16px);
+    min-width: 0;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    margin: 0;
+    outline: none;
+    background: var(--color-bg);
 }
 .msg-menu-bg {
     pointer-events: all;
@@ -1076,17 +1003,14 @@ input {
 .group-files > div > div > div.main span {
     overflow-wrap: anywhere;
 }
-.group-files > div > div > div.download {
-    background: var(--color-card-2);
-    border-radius: 100%;
-    cursor: pointer;
-    height: 1.9rem;
-    width: 1.9rem;
-}
-.group-files > div > div > div.download > svg {
+.group-files button.download {
+    font: inherit;
     color: var(--color-font);
-    height: 0.8rem;
-    margin: 10px;
+    background: var(--color-card-2);
+    border: 0;
+    border-radius: 6px;
+    cursor: pointer;
+    padding: 6px 10px;
 }
 .group-files > div > div > div > div > span {
     color: var(--color-font-1);
@@ -1916,61 +1840,68 @@ div.tiny-session-body > div:nth-child(3) > div > svg {
     height: 1rem;
 }
 
-.respond {
-    width: calc(100% + 65px);
-    overflow: hidden;
+.message-menu-stack {
+    position: absolute;
     display: flex;
-    flex-direction: row !important;
-    margin-top: -70px !important;
-    margin-bottom: 20px !important;
-    border: 1px solid var(--color-shader);
-    background: var(--color-bg) !important;
-    box-shadow: 0 0 5px var(--color-shader);
-    min-height: 40px !important;
-    height: 40px !important;
-    transition: all 0.3s !important;
-    margin-left: -12px;
+    flex-direction: column;
+    gap: 6px;
+    max-height: calc(100% - 16px);
+    pointer-events: auto;
 }
-.respond:hover {
-    background: var(--color-bg) !important;
+.reaction-card {
+    box-sizing: border-box;
+    flex: none;
+    border-radius: 12px;
+    padding: 7px;
+    background: var(--color-bg);
+    color: var(--color-font);
+    box-shadow: 0 2px 10px var(--color-shader);
 }
-.respond > svg {
-    color: var(--color-font-2);
-    margin-right: 10px;
-    min-width: 20px;
-    height: 20px;
-    padding: 2.5px;
-    border-radius: 7px;
+.reaction-card header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0 3px 4px;
+    font-size: 12px;
 }
-.respond > span,
-.respond > img {
-    transition: background 0.3s;
-    border-radius: 7px;
-    margin-right: 5px;
-    padding: 5px;
-    height: 25px;
-    width: 25px;
+.reaction-card button {
+    font: inherit;
+    border: 0;
+    color: inherit;
+    background: transparent;
+    cursor: pointer;
 }
-.respond > span:hover,
-.respond > svg:hover,
-.respond > img:hover {
+.reaction-expand { padding: 2px 4px; }
+.reaction-card button:hover, .reaction-expand[aria-expanded="true"] {
     background: var(--color-card-2);
+    border-radius: 7px;
 }
-
-.respond.open {
-    height: 100px !important;
-    display: flex;
-    flex-direction: row;
-    align-items: flex-start;
-    flex-wrap: wrap;
-    overflow-y: scroll;
-    padding: 10px !important;
-    margin-top: -140px !important;
-    margin-bottom: 20px !important;
+.reaction-grid {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 2px;
 }
-.respond.open > svg {
-    display: none;
+.reaction-grid button {
+    display: grid;
+    place-items: center;
+    height: 32px;
+    min-width: 0;
+    padding: 3px;
+    border-radius: 7px;
 }
+.reaction-grid button[aria-pressed="true"] { background: color-mix(in srgb, var(--color-main) 18%, var(--color-bg)); }
+.reaction-grid .emoji-face { width: 20px; height: 20px; max-width: 100%; object-fit: contain; font-size: 17px; line-height: 20px; }
+.reaction-palette {
+    position: absolute;
+    top: 0;
+    left: calc(100% + 8px);
+    width: var(--palette-width);
+    max-height: min(320px, var(--palette-height));
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+}
+.palette-left .reaction-palette { left: auto; right: calc(100% + 8px); }
+.reaction-palette .reaction-grid { grid-template-columns: repeat(auto-fit, minmax(28px, 1fr)); }
 
 @media (max-width: 700px) {
     /* 多选操作在窄屏下可横向滚动，避免操作项被裁切 */

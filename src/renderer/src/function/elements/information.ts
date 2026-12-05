@@ -82,11 +82,12 @@ export interface GroupFileFolderElem {
     create_time: number
     creater_name: string
 
-    items?: GroupFileElem[]
+    items?: (GroupFileElem | GroupFileFolderElem)[]
     show_items?: boolean
 }
 
 export interface GroupMemberInfoElem {
+    group_id?: number
     user_id: number
     title: string
     card: string
@@ -98,6 +99,7 @@ export interface GroupMemberInfoElem {
     role: string
     sex: string
     shutup_time: number
+    shut_up_timestamp?: number
     py_start?: string
 }
 

@@ -248,7 +248,10 @@ pub fn db_save_messages(
                         (self_id, message_id, chat_id, chat_type,
                          sender_id, sender_name, seq, time, message,
                          raw_message, revoked, created_at)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+                     ON CONFLICT(self_id, message_id) DO UPDATE SET revoked = 1,
+                         message = '[]', raw_message = NULL
+                     WHERE excluded.revoked = 1",
                     params![
                         self_id,
                         msg.message_id,
@@ -274,7 +277,7 @@ pub fn db_save_messages(
     })
 }
 
-/// 获取某会话最新 n 条消息（正序返回，revoked 消息不包含）
+/// 获取某会话最新 n 条消息（正序，含撤回标记）
 #[tauri::command]
 pub fn db_get_latest(
     state: State<DbState>,
@@ -288,7 +291,7 @@ pub fn db_get_latest(
                 "SELECT message_id, chat_id, chat_type, sender_id, sender_name,
                         seq, time, message, raw_message, revoked
                  FROM messages
-                 WHERE self_id = ?1 AND chat_id = ?2 AND revoked = 0
+                 WHERE self_id = ?1 AND chat_id = ?2
                  ORDER BY time DESC, id DESC
                  LIMIT ?3",
             )
@@ -326,7 +329,7 @@ pub fn db_get_before(
                 "SELECT message_id, chat_id, chat_type, sender_id, sender_name,
                         seq, time, message, raw_message, revoked
                  FROM messages
-                 WHERE self_id = ?1 AND chat_id = ?2 AND revoked = 0
+                 WHERE self_id = ?1 AND chat_id = ?2
                    AND (time < ?3 OR (time = ?3 AND id < ?4))
                  ORDER BY time DESC, id DESC
                  LIMIT ?5",
@@ -368,7 +371,7 @@ pub fn db_get_before_by_time(
                 "SELECT message_id, chat_id, chat_type, sender_id, sender_name,
                         seq, time, message, raw_message, revoked
                  FROM messages
-                 WHERE self_id = ?1 AND chat_id = ?2 AND revoked = 0
+                 WHERE self_id = ?1 AND chat_id = ?2
                    AND time <= ?3
                  ORDER BY time DESC, id DESC
                  LIMIT ?4",
@@ -406,7 +409,7 @@ pub fn db_get_after(
                 "SELECT message_id, chat_id, chat_type, sender_id, sender_name,
                         seq, time, message, raw_message, revoked
                  FROM messages
-                 WHERE self_id = ?1 AND chat_id = ?2 AND revoked = 0
+                 WHERE self_id = ?1 AND chat_id = ?2
                    AND (time > ?3 OR (time = ?3 AND id > ?4))
                  ORDER BY time ASC, id ASC
                  LIMIT ?5",

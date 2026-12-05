@@ -61,7 +61,9 @@ async function createWindow() {
         height: mainWindowState.height,
         minWidth: 350,
         minHeight: 450,
-        icon: path.join(__dirname, '/public/img/icons/icon.png'),
+        icon: isDev
+            ? path.join(app.getAppPath(), 'src/renderer/public/img/icons/icon.png')
+            : path.join(__dirname, '../renderer/img/icons/icon.png'),
         webPreferences: {
             preload: join(__dirname, '../preload/index.mjs'),
             sandbox: false,

@@ -28,7 +28,6 @@ import {
     sendMsgAppendInfo,
 } from '@renderer/function/utils/msgUtil'
 import {
-    delay,
     getViewTime,
     randomNum,
 } from '@renderer/function/utils/systemUtil'
@@ -40,7 +39,7 @@ import {
     sendIdentifyData,
     sendStatEvent,
 } from '@renderer/function/utils/appUtil'
-import { reactive, markRaw, nextTick } from 'vue'
+import { reactive, markRaw, nextTick, watch } from 'vue'
 import { PopInfo, PopType, Logger, LogType } from './base'
 import { Connector, login, saveConnectionToHistory } from './connect'
 import {
@@ -55,7 +54,8 @@ import {
 import { NotifyInfo } from './elements/system'
 import { Notify } from './notify'
 import { backend } from '@renderer/runtime/backend'
-import { dbRevokeMessage, saveMessagesWithSideEffects } from './utils/localHistoryUtil'
+import { cacheRecentMessages, readRecentMessages, recentChatKey } from './utils/recentMessages'
+import { dbSaveMessages, saveMessagesWithSideEffects } from './utils/localHistoryUtil'
 import {
     addDownloadTask,
     completeUploadTask,
@@ -78,6 +78,7 @@ import {
     getSessionId,
     getMissingGroupPreviewSessions,
     mergeEarlySessionContacts,
+    restoreRecentSessions,
     resolveIncomingSession,
 } from './utils/sessionUtil'
 import {
@@ -333,7 +334,7 @@ export function dispatch(raw: string | { [k: string]: any }, echo?: string) {
     }
 
     // 2) 決定 name/key
-    const name = echo ? echo.split('_')[0] : msg.post_type === 'notice' ? msg.sub_type ?? msg.notice_type : msg.post_type;
+    const name = echo ? echo.split('_')[0] : msg.post_type === 'notice' ? (handlers[msg.notice_type] ? msg.notice_type : msg.sub_type ?? msg.notice_type) : msg.post_type;
 
     // 3) 安全調用 handler
     try {
@@ -436,19 +437,34 @@ const noticeFunctions = {
     friend_recall: revokeMsg,
     recall: revokeMsg,
 
+    reaction: (_, msg) => {
+        const like: Record<string, any> = { emoji_id: msg.code, count: msg.count }
+        if (String(msg.operator_id) === String(useAuthStore().loginInfo.uin)) like.is_clicked = msg.sub_type === 'add'
+        return noticeFunctions.group_msg_emoji_like('', { ...msg, likes: [like] })
+    },
+
     /**
      * 表情回应
      */
-    group_msg_emoji_like: (_: string, msg: { [key: string]: any }) => {
-        const chatStore = useChatStore()
-        const msgId = msg.message_id
-        const emojiList = msg.likes
-        // 寻找消息
-        chatStore.messageList.forEach((item, index) => {
-            if (item.message_id === msgId) {
-                chatStore.messageList[index].emoji_like = emojiList
-            }
-        })
+    group_msg_emoji_like: async (_, msg) => {
+        if (!Array.isArray(msg.likes)) return
+        const chat = useChatStore()
+        const key = recentChatKey(useAuthStore().loginInfo.uin, 'group', msg.group_id)
+        const active = () => chat.chatInfo.show.type === 'group' && String(chat.chatInfo.show.id) === String(msg.group_id)
+        const matches = (item: any) => String(item.message_id) === String(msg.message_id)
+        let message = active() && chat.messageList.find(matches)
+        if (!message) {
+            const cached = await readRecentMessages(key)
+            message = (active() && chat.messageList.find(matches)) || cached.find(matches)
+        }
+        if (!message || message.post_type === 'notice') return
+        const counts = new Map<string, Record<string, any>>((message.emoji_like ?? []).map((like: any) => [String(like.emoji_id), like]))
+        for (const like of msg.likes) {
+            if (Number(like.count) > 0) counts.set(String(like.emoji_id), { ...counts.get(String(like.emoji_id)), ...like })
+            else counts.delete(String(like.emoji_id))
+        }
+        message.emoji_like = [...counts.values()]
+        void cacheRecentMessages(key, [message])
     },
 
     /**
@@ -474,32 +490,20 @@ const noticeFunctions = {
         }
 
         // 只有在当前群才会显示
-        if (groupId == chatStore.chatInfo.show.id)
+        if (chatStore.chatInfo.show.type === 'group' && groupId == chatStore.chatInfo.show.id) {
+            const member = chatStore.chatInfo.info.group_members.find(item => String(item.user_id) === String(userId))
+            if (member) member.shut_up_timestamp = status ? Math.floor(Date.now() / 1000) + duration : 0
             chatStore.messageList.push(msg)
+        }
     },
 
     /**
      * 踢人
      */
-    kick: (_: string, msg: { [key: string]: any }) => {
-        const chatStore = useChatStore()
-        const groupId = msg.group_id
-        if (groupId == chatStore.chatInfo.show.id) {
-            // 稍微等一下再刷新成员列表
-            delay(1000).then(() => {
-                Connector.send(
-                    'get_group_member_list',
-                    { group_id: chatStore.chatInfo.show.id, no_cache: true },
-                    'getGroupMemberList',
-                )
-                return delay(1000)
-            }).then(() => {
-                Connector.send(
-                    'get_group_member_list',
-                    { group_id: chatStore.chatInfo.show.id, no_cache: true },
-                    'getGroupMemberList',
-                )
-            })
+    kick: (_, msg) => {
+        const chat = useChatStore()
+        if (chat.chatInfo.show.type === 'group' && String(msg.group_id) === String(chat.chatInfo.show.id)) {
+            chat.chatInfo.info.group_members = chat.chatInfo.info.group_members.filter(member => String(member.user_id) !== String(msg.user_id))
         }
     },
 
@@ -680,36 +684,6 @@ function handleChatHistoryResponse(
 
 const msgFunctions = {
     /**
-     * 修改群成员信息回调
-     */
-    updateGroupMemberInfo: () => {
-        const { $t } = app.config.globalProperties
-        const uiStore = useUIStore()
-        const chatStore = useChatStore()
-        const popInfo = {
-            title: $t('操作'),
-            html: `<span>${$t('正在确认操作……')}</span>`
-        }
-        uiStore.popBoxList.push(popInfo)
-        // 稍微等一下再刷新成员列表
-        delay(1000).then(() => {
-            Connector.send(
-                'get_group_member_list',
-                { group_id: chatStore.chatInfo.show.id, no_cache: true },
-                'getGroupMemberList',
-            )
-            return delay(1000)
-        }).then(() => {
-            Connector.send(
-                'get_group_member_list',
-                { group_id: chatStore.chatInfo.show.id, no_cache: true },
-                'getGroupMemberList',
-            )
-            uiStore.popBoxList.shift()
-        })
-    },
-
-    /**
      * 保存 Bot 信息
      */
     getVersionInfo: (_: string, msg: { [key: string]: any }) => {
@@ -752,11 +726,13 @@ const msgFunctions = {
             const authStore = useAuthStore()
 
             // 如果 runtime 存在（即不是第一次连接），且 uin 不同，重置 runtime
-            resetRimtime(authStore.loginInfo.uin != data.uin && !login.status)
+            resetRimtime(String(authStore.loginInfo.uin) !== String(data.uin))
 
             // 完成登陆初始化
             authStore.loginInfo = data
             login.status = true
+            restoreRecentSessions(data.uin, useContactStore().baseOnMsgList)
+            updateBaseOnMsgList()
 
             // 保存用户信息到连接历史
             saveConnectionToHistory(login.address, login.token, data.uin, data.nickname)
@@ -852,6 +828,7 @@ const msgFunctions = {
         )
         if (data && data[0]) {
             const info = data[0]
+            if (String(info.group_id) !== String(chatStore.chatInfo.show.id)) return
             // 单独判断下 shut_up_timestamp
             if (info.shut_up_timestamp * 1000 < Date.now()) {
                 info.shut_up_timestamp = 0
@@ -866,7 +843,10 @@ const msgFunctions = {
     getGroupMemberList: (_: string, msg: { [key: string]: any }) => {
         const chatStore = useChatStore()
         const data = msg.data as GroupMemberInfoElem[]
+        const groupId = chatStore.chatInfo.show.id
+        if (!Array.isArray(data) || (data[0]?.group_id && String(data[0].group_id) !== String(groupId))) return
         const sortAndSaveMembers = () => {
+            if (chatStore.chatInfo.show.type !== 'group' || chatStore.chatInfo.show.id !== groupId) return
             const adminList = data.filter((item: GroupMemberInfoElem) => {
                 return item.role === 'admin'
             })
@@ -992,7 +972,11 @@ const msgFunctions = {
                     // 更新消息列表
                     const onmsg = contactStore.baseOnMsgList.get(Number(id))
                     if (onmsg && list[0]) {
-                        Object.assign(onmsg, formatMessageData(list[0], Boolean(onmsg.group_id)))
+                        const latest = list[0]
+                        if (onmsg.time && getViewTime(latest.time) < onmsg.time) return
+                        const preview = formatMessageData(latest, Boolean(onmsg.group_id))
+                        if (String(onmsg.message_id) === String(latest.message_id) && onmsg.raw_msg_base === app.config.globalProperties.$t('消息已撤回')) return
+                        Object.assign(onmsg, preview)
                         contactStore.baseOnMsgList.set(id, onmsg)
                         updateBaseOnMsgList()
                     }
@@ -1014,7 +998,12 @@ const msgFunctions = {
         const authStore = useAuthStore()
         const chatStore = useChatStore()
         if (msg.message_id == undefined) {
-            msg.message_id = msg.data.message_id
+            msg.message_id = msg.data?.message_id
+            if (msg.message_id == null) {
+                const pending = chatStore.messageList.find(item => item.fake_message_id === echoList[2])
+                if (pending) pending.send_failed = true
+                return
+            }
         }
         if (echoList[1] == 'forward') {
             // PS：这儿写是写了转发成功，事实上不确定消息有没有真的发送出去（x
@@ -1025,13 +1014,17 @@ const msgFunctions = {
         } else if (echoList[1] == 'uuid') {
             const messageId = echoList[2]
             // 去 messagelist 里找到这条消息
-            chatStore.messageList.forEach((item) => {
-                if (item.message_id == messageId) {
-                    item.message_id = msg.message_id
-                    item.fake_msg = false
+            const placeholder = chatStore.messageList.find(item => item.fake_message_id === messageId)
+            if (placeholder) {
+                const received = chatStore.messageList.find(item => item !== placeholder && String(item.message_id) === String(msg.message_id))
+                placeholder.message_id = msg.message_id
+                placeholder.fake_msg = false
+                if (received) {
+                    Object.assign(placeholder, received)
+                    chatStore.messageList.splice(chatStore.messageList.indexOf(received), 1)
                     return
                 }
-            })
+            }
             // 请求消息内容
             // PS：其实有消息通知的情况下不需要再去主动获取了
             // 但是为了兼容没有开启自身消息通知的情况，还是保留了这个功能
@@ -1222,8 +1215,8 @@ const msgFunctions = {
         echoList: string[],
     ) => {
         const chatStore = useChatStore()
-        const data = getMsgData('file_download', msg, msgPath.file_download)[0]
-        let url = data.file_url
+        const data = getMsgData('file_download', msg, msgPath.file_download)?.[0]
+        let url = data?.file_url
         const msgId = echoList[1]
         const ext = echoList[2]
         if (url) {
@@ -1239,6 +1232,7 @@ const msgFunctions = {
                         url = 'https' + url.substring(url.indexOf('://'))
                     }
                 }
+                msg.fileView ??= {}
                 msg.fileView.url = url
                 msg.fileView.ext = ext
             }
@@ -1271,59 +1265,18 @@ const msgFunctions = {
     },
 
     /**
-     * 获取发送的消息（消息发送后处理）
-     * @deprecated 功能已被遗弃，暂时保留方法
+     * 用服务器返回的消息补全预览，包括没有上报自身消息事件的文件。
      */
-    getSendMsg: (
-        _: string,
-        msg: { [key: string]: any },
-        echoList: string[],
-    ) => {
-        const authStore = useAuthStore()
-        const chatStore = useChatStore()
-        const msgInfo = getMsgData('message_info', msg.data, msgPath.message_info)
-        if (msgInfo) {
-            const info = msgInfo[0]
-            if (echoList[1] !== info.message_id.toString()) {
-                // 返回的不是这条消息，重新请求
-                setTimeout(() => {
-                    Connector.send(
-                        authStore.jsonMap.get_message.name ?? 'get_msg',
-                        { message_id: echoList[1] },
-                        'getSendMsg_' + echoList[1]
-                    )
-                }, 5000)
-            } else {
-                // 列表内最近的一条 fake_msg（倒序查找）
-                let fakeMsg = null as any
-                for (let i = chatStore.messageList.length - 1; i > 0; i--) {
-                    const msg = chatStore.messageList[i]
-                    if (msg.fake_msg != undefined && info.sender == authStore.loginInfo.uin) {
-                        fakeMsg = msg
-                        break
-                    }
-                }
-                // 预发送消息刷新
-                if (fakeMsg != null) {
-                    // 将这条消息直接替换掉
-                    const trueMsg = getMsgData(
-                        'message_list',
-                        buildMsgList([msg.data]),
-                        msgPath.message_list,
-                    )
-                    getMessageList(trueMsg).then((trueMsg) => {
-                        if (trueMsg?.length == 1) {
-                            // 使用消息对象引用直接更新，避免索引问题
-                            fakeMsg.message = trueMsg[0].message
-                            fakeMsg.raw_message = trueMsg[0].raw_message
-                            fakeMsg.time = trueMsg[0].time
-                            fakeMsg.fake_msg = undefined
-                            fakeMsg.revoke = false
-                        }
-                    })
-                }
-            }
-        }
+    getSendMsg: async (_, response, echoList) => {
+        const raw = response.data
+        if (!raw || raw.message_id == null || String(raw.message_id) !== echoList?.[1]) return
+        const chat = useChatStore()
+        const scope = chat.chatInfo.show
+        const isGroup = raw.group_id != null && raw.message_type !== 'private'
+        const peer = isGroup ? raw.group_id : raw.target_id ?? raw.user_id
+        const pending = chat.messageList.find(item => item.fake_message_id && String(item.message_id) === String(raw.message_id))
+        if (!pending && (String(peer) !== String(scope.id) || (scope.type === 'group') !== isGroup)) return
+        await saveMsg(buildMsgList([raw]), 'bottom', () => chat.chatInfo.show === scope)
     },
 
     /**
@@ -1418,43 +1371,6 @@ const msgFunctions = {
     /**
      * 表情回应后处理
      */
-    SendRespondBack: (
-        _: string,
-        __: { [key: string]: any },
-        echoList: string[],
-    ) => {
-        const chatStore = useChatStore()
-        const msgId = echoList[1]
-        const id = Number(echoList[2])
-        // 从消息列表中找到这条消息
-        chatStore.messageList.forEach((item, index) => {
-            if (item.message_id === msgId) {
-                if (chatStore.messageList[index].emoji_like) {
-                    // 寻找有没有 emoji_id 相同的
-                    let hasAdd = false
-                    chatStore.messageList[index].emoji_like.forEach(
-                        (item: { emoji_id: number; count: number }) => {
-                            if (item.emoji_id == id) {
-                                item.count++
-                                hasAdd = true
-                            }
-                        },
-                    )
-                    if (!hasAdd) {
-                        chatStore.messageList[index].emoji_like.push({
-                            emoji_id: id,
-                            count: 1,
-                        })
-                    }
-                } else {
-                    chatStore.messageList[index].emoji_like = [
-                        { emoji_id: id, count: 1 },
-                    ]
-                }
-            }
-        })
-    },
-
     /**
      * 获取 cookie
      * @deprecated 暂时没用到他
@@ -1556,7 +1472,7 @@ function startFileDownload(
         return
     }
 
-    const fileName = decodeURIComponent(atob(echoList[2]))
+    const fileName = decodeURIComponent(atob(echoList.at(-1)!))
     addDownloadTask({
         fileName,
         fileSize: data.file_size || 0,
@@ -1781,9 +1697,10 @@ async function saveMsg(msg: any, append = undefined as undefined | string, isAct
 }
 
 function isSavedMessageForCurrentChat(list: any[]): boolean {
+    if (!list.length) return true
     const infoList = getMsgData('message_info', list[0], msgPath.message_info)
     const info = infoList?.[0]
-    const id = info?.group_id ?? info?.private_id
+    const id = info?.group_id ?? (String(info?.sender) === String(useAuthStore().loginInfo.uin) ? info?.target_id ?? info?.private_id : info?.private_id)
     return id == null || String(id) === String(useChatStore().chatInfo.show.id)
 }
 
@@ -1797,7 +1714,6 @@ function applySavedMessages(list: any[], append: string | undefined, keepExistin
     const uiStore = useUIStore()
     const authStore = useAuthStore()
     const chatStore = useChatStore()
-    const settings = useSettingsStore().sysConfig
     const replaceFullPage = append === 'top' && !keepExisting && authStore.jsonMap.message_list?.pagerType === 'full'
     const isAppend = append !== undefined && !replaceFullPage
     if (isAppend && list.length === 0) {
@@ -1805,9 +1721,10 @@ function applySavedMessages(list: any[], append: string | undefined, keepExistin
         uiStore.historyBeforeTime = undefined
         return false
     }
-    const mixed = settings.enable_local_history && settings.mixed_load_messages !== false
-    const messages = isAppend || mixed ? mergeMessagesByIdAndTime(chatStore.messageList, list) : list
+    const messages = mergeMessagesByIdAndTime(chatStore.messageList, list)
     replaceMessageListInPlace(messages)
+    const { type, id } = chatStore.chatInfo.show
+    void cacheRecentMessages(recentChatKey(authStore.loginInfo.uin, type, id), messages.slice(-80))
     return true
 }
 
@@ -1976,6 +1893,8 @@ function hasResolvableImageSource(msg: any): boolean {
 }
 
 function shouldReplaceDuplicateMessage(existing: any, incoming: any): boolean {
+    if (existing.notice_type?.includes('recall')) return false
+    if (incoming.notice_type?.includes('recall') || existing.fake_msg !== undefined || incoming.emoji_like) return true
     const settingsStore = useSettingsStore()
     if (!hasImageMessage(incoming)) return false
     if (existing?._from_local_db !== true) return false
@@ -2019,7 +1938,13 @@ function mergeMessagesByIdAndTime(current: any[], incoming: any[]): any[] {
             if (idSet.has(id)) {
                 const idx = idIndexMap.get(id)
                 if (idx !== undefined && shouldReplaceDuplicateMessage(merged[idx], msg)) {
-                    merged[idx] = msg
+                    const existing = merged[idx]
+                    if (existing.fake_message_id && msg.post_type !== 'notice') {
+                        Object.assign(existing, msg)
+                        delete existing.fake_msg
+                    } else {
+                        merged[idx] = msg
+                    }
                 }
                 continue
             }
@@ -2058,11 +1983,10 @@ export async function getMessageList(list: any[] | undefined) {
     }
     // 检查必要字段
     list.forEach((item: any) => {
-        if (!item.post_type) {
-            item.post_type = 'message'
-        }
+        if (!item.post_type) item.post_type = 'message'
+        item.sender ??= { user_id: item.user_id, nickname: item.nickname ?? '' }
     })
-    return Promise.all(list.map(msgPreprocess))
+    return Promise.all(list.filter(item => Array.isArray(item.message)).map(msgPreprocess))
 }
 
 /**
@@ -2085,25 +2009,15 @@ async function msgPreprocess(msg: any): Promise<any> {
     //#endregion
 
     //#region == 合并转发解析 ==============================
-    if (msg.message.at(0)?.type === 'forward') {
-        const forwardId = msg.message.at(0).id
-        if (forwardId) {
-            try {
-                if (msg.message.at(0).content && msg.message.at(0).content.length > 0) {
-                    // 如果 content 里已经有内容了就直接用 content 里的内容
-                    const data = await getMessageList(msg.message.at(0).content)
-                    if (data) msg.message.at(0).content = data
-                } else {
-                    // 否则调用接口获取
-                    const originData = await Connector.callApi('forward_msg', { id: forwardId })
-                    const data = await getMessageList(originData)
-                    if (data) msg.message.at(0).content = data
-                }
-            } catch (e) {
-                logger.error(e as unknown as Error, '合并转发解析失败')
-            }
-        } else {
-            msg.message.at(0).content = []
+    const forward = msg.message.find((seg: MsgItemElem) => seg.type === 'forward')
+    if (forward) {
+        try {
+            const nested = forward.content?.length ? forward.content :
+                forward.id ? await Connector.callApi('forward_msg', { id: forward.id }) : []
+            forward.content = await getMessageList(nested) ?? []
+        } catch (error) {
+            forward.content = []
+            logger.error(error as Error, '合并转发解析失败')
         }
     }
     //#endregion
@@ -2121,48 +2035,88 @@ async function msgPreprocess(msg: any): Promise<any> {
     return msg
 }
 
+export async function recallMessage(message: any) {
+    const auth = useAuthStore()
+    const { id, type } = useChatStore().chatInfo.show
+    const selfId = auth.loginInfo.uin
+    try {
+        const response = await Connector.callRawApi(auth.jsonMap.delete_msg?.name ?? 'delete_msg', { message_id: message.message_id })
+        const error = getOneBotResponseError(response)
+        if (error) throw new Error(error)
+        if (String(auth.loginInfo.uin) !== String(selfId)) return false
+        revokeMsg('', {
+            notice_type: type === 'group' ? 'group_recall' : 'friend_recall', message_id: message.message_id,
+            group_id: type === 'group' ? id : undefined, user_id: type === 'group' ? message.sender.user_id : id,
+            operator_id: selfId, time: message.time,
+        })
+        return true
+    } catch (error) {
+        popInfo.add(PopType.ERR, app.config.globalProperties.$t('撤回失败') + '：' + (error as Error).message)
+        return false
+    }
+}
+
 function revokeMsg(_: string, msg: any) {
     const authStore = useAuthStore()
     const chatStore = useChatStore()
     // 清除通知
-    const chatId = msg.notice_type.includes('group') ? msg.group_id : msg.user_id
+    const chatId = msg.group_id ?? msg.user_id
     new Notify().closeAll(chatId)
 
     // 在本地 DB 中标记撤回
     const msgId = msg.message_id
-    dbRevokeMessage(authStore.loginInfo.uin, String(msgId))
     if (String(chatId) === String(chatStore.chatInfo.show.id) &&
-        msg.notice_type.includes('group') === (chatStore.chatInfo.show.type === 'group')) {
+        (msg.group_id != null) === (chatStore.chatInfo.show.type === 'group')) {
         useQuotedMessagesStore().revoke(msgId)
     }
 
-    // 寻找消息
-    let msgGet = null as { [key: string]: any } | null
-    let msgIndex!: number
-    for (const [index, msg] of chatStore.messageList.entries()) {
-        if (msg.message_id === msgId) {
-            msgGet = msg
-            msgIndex = index
-        }
-    }
-
-    if (!msgGet) {
-        logger.add(LogType.UI, '没有找到这条被撤回的消息')
-        return
-    }
-
-    // 移除消息
-    chatStore.messageList.splice(msgIndex, 1)
-
-    if (msgGet.sender.user_id === authStore.loginInfo.uin)
-        msg.originMsg = msgGet
-
-    // 显示撤回提示
+    const type = msg.group_id != null ? 'group' : 'user'
+    const active = type === chatStore.chatInfo.show.type && String(chatId) === String(chatStore.chatInfo.show.id)
     const list = chatStore.messageList
-    list.splice(msgIndex + 1, 0, msg)
+    const index = active ? list.findIndex(item => String(item.message_id) === String(msgId)) : -1
+    const original = list[index]
+    const marker = {
+        ...msg, post_type: 'notice', sub_type: 'recall',
+        notice_type: type === 'group' ? 'group_recall' : 'friend_recall',
+        time: original?.time ?? msg.time ?? Math.floor(Date.now() / 1000), message: [],
+        originMsg: original?.originMsg ?? (original?.sender && String(original.sender.user_id) === String(authStore.loginInfo.uin) ? original : undefined),
+    }
+    void dbSaveMessages(authStore.loginInfo.uin, [{
+        ...marker, revoked: true, message_type: type === 'group' ? 'group' : 'private',
+        infoList: { group_id: msg.group_id, target_id: chatId, sender: msg.user_id ?? msg.operator_id ?? chatId },
+    }])
+    if (active) {
+        if (index >= 0) list.splice(index, 1, marker)
+        else list.push(marker)
+    }
+    void cacheRecentMessages(recentChatKey(authStore.loginInfo.uin, type, chatId), [marker])
+    const contact = useContactStore()
+    const session = contact.baseOnMsgList.get(Number(chatId))
+    if (session && String(session.message_id) === String(msgId)) {
+        Object.assign(session, formatMessageData(marker, type === 'group'))
+        updateBaseOnMsgList()
+    }
 }
 
 let qed_try_times = 0
+async function showIncomingMessage(data: any, self: boolean) {
+    const chat = useChatStore()
+    const scope = chat.chatInfo.show
+    // OneBot can broadcast our message before returning the ID from send_msg.
+    // Wait for that ID so repeated identical messages keep their own rows.
+    const pending = self ? chat.messageList.filter(item => item.fake_msg && !item.send_failed) : []
+    if (pending.length) {
+        await new Promise<void>(resolve => {
+            const finish = () => { clearTimeout(timer); stop(); resolve() }
+            const stop = watch(() => chat.chatInfo.show !== scope ||
+                pending.some(item => String(item.message_id) === String(data.message_id)) ||
+                pending.every(item => !item.fake_msg || item.send_failed), done => { if (done) finish() })
+            const timer = setTimeout(finish, 1500)
+        })
+    }
+    await saveMsg(buildMsgList([data]), 'bottom', () => chat.chatInfo.show === scope)
+}
+
 function newMsg(_: string, data: any) {
     const { $t } = app.config.globalProperties
     const authStore = useAuthStore()
@@ -2189,39 +2143,6 @@ function newMsg(_: string, data: any) {
         })
         const isImportant = senderInfo?.class_id == 9999
 
-        // 预发送消息填充 ============================================
-        // 列表内最近的一条 fake_msg（倒序查找）
-        let fakeMsg = null as any
-        for (let i = chatStore.messageList.length - 1; i > 0; i--) {
-            const msg = chatStore.messageList[i]
-            if (msg.fake_msg != undefined && sender == loginId) {
-                fakeMsg = msg
-                break
-            }
-        }
-        // 预发送消息刷新
-        if (fakeMsg != null) {
-            // 将这条消息直接替换掉
-            const trueMsg = getMsgData(
-                'message_list',
-                buildMsgList([data]),
-                msgPath.message_list,
-            )
-            getMessageList(trueMsg).then((trueMsg) => {
-                if (trueMsg?.length == 1) {
-                    // 使用消息对象引用直接更新，避免索引问题
-                    fakeMsg.message = trueMsg[0].message
-                    fakeMsg.raw_message = trueMsg[0].raw_message
-                    fakeMsg.time = trueMsg[0].time
-                    fakeMsg.fake_msg = undefined
-                    fakeMsg.revoke = false
-                }
-            })
-            // 移除最顶端的一条消息以被动刷新整个列表
-            chatStore.messageList.shift()
-            return
-        }
-
         // 刷新 favicon
         refreshFavicon()
 
@@ -2237,11 +2158,14 @@ function newMsg(_: string, data: any) {
         }
 
         // 显示消息 ============================================
-        if (id === showId || info.target_id == showId) {
+        const peerId = info.group_id ?? (String(sender) === String(loginId) ? info.target_id ?? id : sender)
+        const peerType = info.group_id != null ? 'group' : 'user'
+        if (peerId != null && list.length) void cacheRecentMessages(recentChatKey(loginId, peerType, peerId), list)
+        if (peerType === chatStore.chatInfo.show.type && String(peerId) === String(showId)) {
             // 如果有正在输入的提示，清除它
             chatStore.chatInfo.show.appendInfo = undefined
             // 保存消息
-            saveMsg(buildMsgList([data]), 'bottom')
+            void showIncomingMessage(data, String(sender) === String(loginId))
             // 抽个签
             const num = randomNum(0, 10000)
             if (num >= 400 && num <= 500) {

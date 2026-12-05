@@ -1,5 +1,26 @@
 import type { Session } from '../elements/information'
 
+// Store only the fields needed to paint the recent conversation list before contacts arrive.
+export function saveRecentSessions(account: string | number, sessions: ReadonlyMap<number, Session>, includePreview: boolean) {
+    if (!account) return
+    const rows = [...sessions.values()].sort((a, b) => (b.time ?? 0) - (a.time ?? 0)).slice(0, 100)
+        .map(({ user_id, group_id, nickname, remark, group_name, time, message_id, raw_msg, raw_msg_base }) => ({
+            user_id, group_id, nickname, remark, group_name, time, message_id,
+            ...(includePreview ? { raw_msg: raw_msg?.slice(0, 240), raw_msg_base: raw_msg_base?.slice(0, 240) } : {}),
+        }))
+    try { localStorage.setItem('recent-sessions:' + account, JSON.stringify(rows)) } catch { /* Storage can be unavailable. */ }
+}
+
+export function restoreRecentSessions(account: string | number, sessions: Map<number, Session>) {
+    try {
+        const rows = JSON.parse(localStorage.getItem('recent-sessions:' + account) ?? '[]') as Session[]
+        for (const row of rows) {
+            const id = getSessionId(row)
+            if (id > 0 && !sessions.has(id)) sessions.set(id, row)
+        }
+    } catch { /* Continue with the network list. */ }
+}
+
 export function getSessionId(item: Session) {
     return Number(item.user_id ?? item.group_id)
 }

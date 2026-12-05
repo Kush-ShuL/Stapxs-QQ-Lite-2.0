@@ -149,31 +149,6 @@ html {
 .chat-pan > div.more > div:first-child > div:not(.img-pan) {
     border-radius: 999px;
 }
-.chat-pan > div.more > div:nth-child(2) {
-    padding: 0 20px 20px 20px;
-}
-.chat-pan > div.more > div:nth-child(2) > div:first-child {
-    border-radius: 999px;
-    height: 40px;
-    width: 40px;
-}
-.chat-pan > div.more > div:nth-child(2) > div:first-child > svg {
-    margin: 8px 13px;
-    height: 25px;
-    width: 15px;
-}
-.chat-pan > div.more > div:nth-child(2) > div:nth-child(2) {
-    background: transparent;
-    border: 1px solid var(--color-font-2);
-    opacity: 0.7;
-    border-radius: 40px;
-}
-.chat-pan > div.more > div:nth-child(2) > div:nth-child(2) > div {
-    display: none;
-}
-.chat-pan > div.more > div:nth-child(2) > div > form > textarea {
-    max-height: 30vh;
-}
 .msg-menu-body {
     max-width: 35%;
     width: 35%;
@@ -285,13 +260,6 @@ html {
     padding-bottom: calc(85px + var(--safe-area-bottom));
 }
 
-.chat-pan > div.more > div:nth-child(2) > div > form > input,
-.chat-pan > div.more > div:nth-child(2) > div > form > textarea {
-    font-weight: normal;
-}
-.chat-pan > div.more > div:nth-child(2) > div > form > textarea {
-    margin: 10px 0;
-}
 
 .friend-list > div:first-child {
     padding-top: var(--safe-area-top);

@@ -15,6 +15,7 @@
 // CQ Code 参考
 // https://docs.go-cqhttp.org/cqcode/#%E8%BD%AC%E4%B9%89
 
+import { encodeCQ } from './utils/cqCode'
 import { BotMsgType, MsgItemElem } from './elements/information'
 import { useUIStore } from '@renderer/state/ui'
 import { useSettingsStore } from '@renderer/state/settings'
@@ -42,13 +43,8 @@ export function parseMsg(msg: string, cache: MsgItemElem[], img: string[]) {
         })
     }
     // 处理消息
-    let back = undefined as any
-    if (uiStore.msgType == BotMsgType.Array) {
-        back = parseMsgToJSON(msg, cache)
-    } else if (uiStore.msgType == BotMsgType.CQCode) {
-        back = parseMsgToCQ(msg, cache)
-    }
-    return back
+    const segments = parseMsgToJSON(msg, cache)
+    return uiStore.msgType === BotMsgType.CQCode ? encodeCQ(segments) : segments
 }
 
 /**
@@ -79,6 +75,7 @@ function parseMsgToJSON(msg: string, cache: MsgItemElem[]) {
     // 处理消息文本
     const back = parserSqToMsg(msg, cache)
 
+    if (!back.some(segment => segment.type !== 'reply' && (segment.type !== 'text' || segment.text.trim()))) return []
     // 在缓存堆中寻找其他需要特殊处理的消息
     cache.forEach((item) => {
         switch (item.type) {
@@ -107,53 +104,6 @@ function parseMsgToJSON(msg: string, cache: MsgItemElem[]) {
     return back
 }
 
-function parseMsgToCQ(msg: string, cache: MsgItemElem[]) {
-    const settingsStore = useSettingsStore()
-    let back = ''
-    // 处理消息文本
-    const specialList = getSQList(msg)
-    if (specialList !== null) {
-        specialList.forEach((item) => {
-            const index = Number(
-                item.replace('[', '').replace(']', '').split(':')[1],
-            )
-            const regCut = RegExp('^[^\\[]*\\[SQ:' + index + '\\]', 'g')
-            // 处理内容
-            const cutList = msg.match(regCut)
-            if (cutList !== null) {
-                const cutMsg = cutList[0].replace(item, '')
-                // 添加前段文本
-                if (cutMsg !== '') {
-                    back += cutMsg
-                }
-                // 添加后段特殊消息
-                if (cache[index] !== null) {
-                    let cqstr = '[CQ:' + cache[index].type
-                    Object.keys(cache[index]).forEach((item) => {
-                        if (item !== 'type') {
-                            cqstr += ',' + item + '=' + cache[index][item]
-                        }
-                    })
-                    back += cqstr + ']'
-                }
-                // 去除内容
-                msg = msg.replace(cutList[0], '')
-            }
-        })
-    }
-    if (msg !== '') {
-        back += msg
-    }
-    // 插入小尾巴
-    if (settingsStore.sysConfig.msg_taill) {
-        back =
-            back +
-            (settingsStore.sysConfig.msg_taill as string).replaceAll('\\n', '\n')
-    }
-    // 返回
-    return back
-}
-
 /**
  * 解析SQ码成消息段列表
  * @param msg sq消息
@@ -161,64 +111,15 @@ function parseMsgToCQ(msg: string, cache: MsgItemElem[]) {
  * @returns 消息段列表
  */
 function parserSqToMsg(msg: string, cache: MsgItemElem[]): MsgItemElem[] {
-    const re: MsgItemElem[] = []
-
-    let cacheTxt: string = ''
-
-    for (let idx = 0; idx < msg.length; ) {
-        const chr = msg.charAt(idx)
-
-        // SQ码检测
-        if (chr === '[' && msg.substring(idx).startsWith('[SQ:')) {
-            let sqId = ''
-            let isSqCode = true
-            let currentIdx = idx + 4
-            // SQ码 id 解析
-            while (currentIdx < msg.length) {
-                const currentChr = msg.charAt(currentIdx)
-                // 结束
-                if (currentChr === ']') break
-                // 非数字，非 SQ 码
-                if (currentChr < '0' || currentChr > '9') {
-                    isSqCode = false
-                    break
-                }
-                sqId += currentChr
-                currentIdx ++
-            }
-            const segId = Number(sqId)
-            const seg = cache.at(segId)
-            if (!seg) isSqCode = false
-
-            // 是 SQ 码，处理缓存文本
-            if (isSqCode) {
-                // 处理缓存文本
-                if (cacheTxt.length > 0) {
-                    re.push({
-                        type: 'text',
-                        text: cacheTxt,
-                    })
-                    cacheTxt = ''
-                }
-                // 添加 SQ 码消息段
-                re.push(seg!)
-                // 移动索引
-                idx = currentIdx + sqId.length
-                continue
-            }
-        }
-
-        // 文本处理
-        cacheTxt += chr
-        idx ++
+    const segments: MsgItemElem[] = []
+    let offset = 0
+    for (const match of msg.matchAll(/\[SQ:(\d+)\]/g)) {
+        const segment = cache[Number(match[1])]
+        if (!segment) continue
+        if (match.index > offset) segments.push({ type: 'text', text: msg.slice(offset, match.index) })
+        segments.push({ ...segment })
+        offset = match.index + match[0].length
     }
-
-    if (cacheTxt.length > 0) {
-        re.push({
-            type: 'text',
-            text: cacheTxt,
-        })
-    }
-
-    return re
+    if (offset < msg.length) segments.push({ type: 'text', text: msg.slice(offset) })
+    return segments
 }

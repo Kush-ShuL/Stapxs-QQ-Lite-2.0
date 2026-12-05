@@ -21,7 +21,7 @@ body,
 .chat-pan > div.info,
 .ss-card,
 .chat-pan > div.info > img,
-.chat-pan > div.more > div:nth-child(2) > div,
+.chat-composer,
 .more-detail > div {
     border-radius: 14px !important;
 }

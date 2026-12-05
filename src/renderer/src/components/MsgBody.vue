@@ -26,18 +26,14 @@
         :data-time="data.time"
         @mouseleave="hiddenUserInfo">
         <template v-if="type != 'body'">
-            <img v-menu.prevent="event => $emit('showMenu', event, data)"
+            <img
                 v-user-tooltip="() => getUserById(data.sender.user_id)"
                 name="avatar"
                 :src="'https://q1.qlogo.cn/g?b=qq&s=0&nk=' + data.sender.user_id"
                 :alt="data.sender.card ? data.sender.card : data.sender.nickname"
                 @dblclick="sendPoke">
-            <div v-if="data.fake_msg == true"
-                :class="'sending left' + (isMe ? ' me' : '')">
-                <font-awesome-icon :icon="['fas', 'spinner']" />
-            </div>
         </template>
-        <div :class="msgBodyClass">
+        <div class="message-body" :class="{ 'super-face': isSuperFaceMsg(), me: isMe && !type, right: type !== 'body' && settingsStore.sysConfig.opt_ind_message === true }">
             <header v-if="type != 'body'">
                 <template v-if="chatStore.chatInfo.show.type == 'group'">
                     <span v-if="senderInfo && isRobot(senderInfo.user_id)" class="robot">{{ $t('机器人') }}</span>
@@ -54,7 +50,10 @@
                 <a v-else>
                     {{ isMe ? authStore.loginInfo.nickname : chatStore.chatInfo.show.name }}
                 </a>
-                <a v-if="selected" class="time">
+                <small v-if="data.fake_msg" class="send-status" :class="{ failed: data.send_failed }">
+                    {{ data.send_failed ? $t('发送失败') : $t('发送中') }}
+                </small>
+                <a v-if="selected && data.time != null && Number.isFinite(Number(data.time))" class="time">
                     {{ Intl.DateTimeFormat(trueLang, {
                         year: 'numeric',
                         month: '2-digit',
@@ -80,12 +79,17 @@
                             :title="Emoji.get(Number(data.message[0].id))!.description" />
                     </div>
                 </template>
-                <template v-else-if="!hasCard()">
+                <template v-else>
                     <div v-for="(item, index) in data.message"
-                        :key="data.message_id + '-m-' + index"
+                        :key="index + '-' + item.type"
                         :class="View.isMsgInline(item.type) ? 'msg-inline' : ''">
                         <div v-if="item.type === undefined" />
                         <span v-else-if="isDebugMsg" class="msg-text">{{ item }}</span>
+                        <InlineKeyboard v-else-if="item.type === 'inline_keyboard' || item.type === 'keyboard'"
+                            :segment="item" :message="data" :interactive="botInteractive"
+                            @command="(text, enter, reply) => emit('botCommand', text, enter, reply, data)" />
+                        <JsonSegComp v-else-if="item.type === 'json'" :data="item.data" />
+                        <XmlSegComp v-else-if="item.type === 'xml'" :id="data.message_id" :item="item.data" />
                         <template v-else-if="item.type == 'text'">
                             <div v-if="hasMarkdown()" class="msg-md-title" />
                             <span v-else v-show="item.text !== ''"
@@ -126,7 +130,7 @@
                                 data-type="image"
                                 @load="imageLoaded"
                                 @error="imgLoadFail"
-                                @click="imgClick(item.url)">
+                                @click="imgClick(item.url, $event)">
                         </template>
                         <template v-else-if="item.type == 'face'">
                             <EmojiFace :emoji="Emoji.get(Number(item.id))" class="msg-face" />
@@ -156,24 +160,23 @@
                                 <i>{{ getSizeFromBytes(item.size ?? item.file_size) }}</i>
                             </div>
                             <div>
-                                <font-awesome-icon
-                                    :icon="['fas', 'angle-down']"
-                                    @click="downloadFile(item, data.message_id)" />
+                                <button type="button" class="file-download" @click.stop="downloadFile(item, data.message_id)">
+                                    {{ $t('下载') }}
+                                </button>
                             </div>
                             <div v-if="data.fileView && Object.keys(data.fileView).length > 0"
                                 class="file-view">
                                 <img v-if="['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp'].includes(data.fileView.ext)"
-                                    :src="data.fileView.url">
+                                    :src="data.fileView.url" @click="preImgClick(data.fileView.url)">
                                 <video v-else-if="['mp4', 'avi', 'mkv', 'flv'].includes(data.fileView.ext)"
-                                    playsinline controls muted
-                                    autoplay>
+                                    playsinline controls preload="metadata">
                                     <source :src="data.fileView.url"
                                         :type="'video/' + data.fileView.ext">
                                     现在还有不支持 video tag 的浏览器吗？
                                 </video>
                                 <span v-else-if="['txt', 'md'].includes(data.fileView.ext) && (item.size ?? item.file_size) < 2000000" class="txt">
                                     <a>&gt; {{ item.name }} - {{ $t('文件预览') }}</a>
-                                    {{ getTxtUrl(data.fileView) }}{{ data.fileView.txt }}
+                                    {{ data.fileView.txt }}
                                 </span>
                             </div>
                         </div>
@@ -194,43 +197,14 @@
                         </template>
                         <template v-else-if="item.type == 'forward'">
                             <div class="msg-raw-forward"
-                                @click="openMerge()">
+                                @click="openMerge(item)">
                                 <span>{{ $t('合并转发消息') }}</span>
                                 <div class="forward-msg">
                                     <template v-if="item.content && item.content.length > 0">
                                         <div v-for="(i, indexItem) in item.content.slice(0, 3)"
                                             :key="'raw-forward-' + indexItem">
-                                            {{ i.sender.nickname }}:
-                                            <span v-for="(msg, msgIndex) in i.message"
-                                                :key="'raw-forward-item-' + msgIndex">
-                                                <span v-if="msg.type == 'text'">
-                                                    {{ msg.text }}
-                                                </span>
-                                                <span v-else-if="msg.type == 'image'">
-                                                    [{{ $t('图片') }}]
-                                                </span>
-                                                <span v-else-if="msg.type == 'face' || msg.type == 'bface'">
-                                                    [{{ $t('表情') }}]
-                                                </span>
-                                                <span v-else-if="msg.type == 'file'">
-                                                    [{{ $t('文件') }}]{{ msg.data.file }}
-                                                </span>
-                                                <span v-else-if="msg.type == 'video'">
-                                                    [{{ $t('视频') }}]
-                                                </span>
-                                                <span v-else-if="msg.type == 'record'">
-                                                    [{{ $t('语音') }}]
-                                                </span>
-                                                <span v-else-if="msg.type == 'forward'">
-                                                    [{{ $t('聊天记录') }}]
-                                                </span>
-                                                <span v-else-if="msg.type == 'reply'">
-                                                    <!--原版QQ此处不做处理-->
-                                                </span>
-                                                <span v-else>
-                                                    [{{ $t('不支持的消息') }}]
-                                                </span>
-                                            </span>
+                                            {{ i.sender?.card || i.sender?.nickname || i.nickname }}:
+                                            {{ getMsgRawTxt(i) }}
                                         </div>
                                     </template>
                                     <div v-else>
@@ -259,11 +233,6 @@
                         </div>
                         <span v-else class="msg-unknown">{{ '( ' + $t('不支持的消息') + ': ' + item.type + ' )' }}</span>
                     </div>
-                </template>
-                <template v-else>
-                    <JsonSegComp v-if="data.message.at(0)!.type === 'json'"
-                        :data="data.message.at(0)!.data" />
-                    <XmlSegComp v-else :id="data.message_id" :item="data.message.at(0)!.data" />
                 </template>
                 <!-- 链接预览框 -->
                 <div v-if="!isDebugMsg && pageViewInfo && Object.keys(pageViewInfo).length > 0"
@@ -348,21 +317,17 @@
                 </div>
             </div>
         </div>
-        <div v-if="data.fake_msg == true"
-            :class="'sending right' + (isMe ? ' me' : '')">
-            <font-awesome-icon :icon="['fas', 'spinner']" />
-        </div>
-        <div v-if="data.emoji_like"
+        <div v-if="data.emoji_like?.length"
             :class="'emoji-like' + (isMe ? ' me' : '')">
             <div class="emoji-like-body">
                 <TransitionGroup name="emoji-like">
-                    <template v-for="info, id in data.emojis" :key="'respond-' + data.message_id + '-' + id">
-                        <div :class="{
-                            'me-send': info.includes(authStore.loginInfo.uin),
-                        }">
-                            <EmojiFace :emoji="Emoji.get(Number(id))!" />
-                            <span>{{ info.length }}</span>
-                        </div>
+                    <template v-for="info in data.emoji_like" :key="info.emoji_id">
+                        <button type="button" class="reaction-chip" :disabled="!canReact"
+                            :aria-pressed="!!info.is_clicked" :title="Emoji.get(Number(info.emoji_id))?.description"
+                            @click.stop="$emit('react', Number(info.emoji_id), data)">
+                            <EmojiFace :emoji="Emoji.get(Number(info.emoji_id))" />
+                            <span>{{ info.count }}</span>
+                        </button>
                     </template>
                 </TransitionGroup>
             </div>
@@ -376,11 +341,11 @@ import Option from '@renderer/function/option'
 import markdownit from 'markdown-it'
 
 import { MsgBodyFuns as ViewFuns } from '@renderer/function/model/msg-body'
-import { watch, onMounted, nextTick, provide, inject, useTemplateRef, ref } from 'vue'
+import { computed, toRaw, watch, onMounted, nextTick, provide, inject, useTemplateRef, ref } from 'vue'
+import type { MsgItemElem } from '@renderer/function/elements/information'
 import { Connector } from '@renderer/function/connect'
 import { useSettingsStore } from '@renderer/state/settings'
 import { Logger, LogType, PopInfo, PopType } from '@renderer/function/base'
-import { StringifyOptions } from 'querystring'
 import { getMsgRawTxt, pokeAnime } from '@renderer/function/utils/msgUtil'
 import {
     isRobot,
@@ -417,8 +382,10 @@ import { Img } from '@renderer/function/model/img'
 import { dbGetImage, hashUrl } from '@renderer/function/utils/localHistoryUtil'
 import JsonSegComp from './msg-component/JsonSegComp.vue'
 import XmlSegComp from './msg-component/XmlSegComp.vue'
+import InlineKeyboard from './msg-component/InlineKeyboard.vue'
 import VoiceMsg from './VoiceMsg.vue'
 import QuotePreview from './QuotePreview.vue'
+import { addDownloadTask } from './FileManager.vue'
 import { addMusic, MusicInfo } from './MusicPlayer.vue'
 
 type Msg = any
@@ -435,6 +402,8 @@ const {
     globalMe,
     imageListHeader,
     idPrefix,
+    canReact = false,
+    botInteractive = false,
 } = defineProps<{
     data: any
     selected?: boolean
@@ -442,6 +411,8 @@ const {
     globalMe?: string
     imageListHeader?: Img | undefined
     idPrefix?: string
+    canReact?: boolean
+    botInteractive?: boolean
 }>()
 
 provide('message-content', data)
@@ -452,6 +423,8 @@ const emit = defineEmits<{
     scrollToMsg: [...args: any[]]
     imageLoaded: [...args: any[]]
     sendPoke: [...args: any[]]
+    react: [id: number, message: Msg]
+    botCommand: [text: string, enter: boolean, reply: boolean, message: Msg]
     leftMove: [msg: Msg]
     rightMove: [msg: Msg]
     showMenu: [event: MenuEventData, msg: Msg]
@@ -492,9 +465,8 @@ const moveOptions: VMoveOptions<HTMLDivElement> = {
 
 const View = ViewFuns
 const md = markdownit({ breaks: true })
-const isMe = ref(false)
+const isMe = computed(() => globalMe ? globalMe === 'Y' : Number(authStore.loginInfo.uin) === Number(data.sender.user_id))
 const isDev = import.meta.env.DEV
-const msgBodyClass = ref('message-body')
 const isDebugMsg = Option.get('debug_msg')
 const linkViewStyle = ref('')
 const pageViewInfo = ref(undefined as { [key: string]: any } | undefined)
@@ -624,10 +596,11 @@ function imgStyle(length: number, at: number, isFace: boolean) {
     return style
 }
 
-function imgClick(url: string) {
-    if (viewerRef?.value && imageListHeader) {
-        viewerRef.value.openBySrc(imageListHeader, url)
-    }
+function imgClick(url: string, event: MouseEvent) {
+    const image = event.currentTarget as HTMLImageElement
+    const target = url && imageListHeader ? toRaw(imageListHeader).getBySrc(url) : undefined
+    if (target && !resolvedImages.value[url]) viewerRef?.value?.open(target)
+    else if (image.currentSrc || url) viewerRef?.value?.open(new Img(backend.unProxyUrl(image.currentSrc || url)))
 }
 
 async function loadImage(item: { url: string }, index: number) {
@@ -867,6 +840,12 @@ function downloadFile(fileData: any, message_id: string) {
     if(chatStore.chatInfo.show.type == 'group') {
         name = authStore.jsonMap.file_download?.name
     }
+    if (!name || !fileData.file_id) {
+        if (/^https?:\/\//i.test(fileData.url ?? '')) {
+            addDownloadTask({ fileName: fileData.name ?? fileData.file_name ?? $t('未知文件'), fileSize: Number(fileData.size ?? fileData.file_size ?? 0), filePath: '', url: fileData.url })
+        } else new PopInfo().add(PopType.ERR, $t('获取文件下载地址失败'))
+        return
+    }
     Connector.send(name, {
         file_id: fileData.file_id,
         group_id: chatStore.chatInfo.show.type == 'group' ? chatStore.chatInfo.show.id : undefined,
@@ -886,13 +865,14 @@ function textClick(event: Event) {
 function loadFileBase(
     fileData: any,
     name: string,
-    message_id: StringifyOptions,
+    message_id: string | number,
 ) {
-    const ext = name.split('.').pop()
+    name ||= $t('未知文件')
+    const ext = name.split('.').pop()?.toLowerCase()
     const msg = chatStore.messageList.find(
         (item) => item.message_id === message_id,
     )
-    if (ext && msg?.fileView == undefined) {
+    if (msg && ext && msg.fileView == undefined) {
         const list = [
             'jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp',
             'mp4', 'avi', 'mkv', 'flv',
@@ -917,29 +897,22 @@ function loadFileBase(
     return name
 }
 
-function getTxtUrl(view: any) {
-    const url = view.url
-    fetch(url)
-        .then((r) => r.blob())
-        .then((blob) => {
-            const reader = new FileReader()
-            reader.readAsText(blob, 'utf-8')
-            reader.onload = function () {
-                const txt = reader.result as string
-                view.txt = txt.length > 300? txt.slice(0, 300) + '…': txt
-            }
-        })
+async function loadTextPreview(url: string, view: any) {
+    try {
+        const response = await fetch(url)
+        if (!response.ok) return
+        const text = await response.text()
+        view.txt = text.length > 300 ? text.slice(0, 300) + '…' : text
+    } catch { /* The file is still available through the download action. */ }
 }
 
-function hasCard() {
-    let hasCard = false
-    data.message.forEach((item: any) => {
-        if (item.type === 'json' || item.type === 'xml') {
-            hasCard = true
-        }
-    })
-    return hasCard
-}
+watch(() => data.fileView?.url, url => {
+    const view = data.fileView
+    const file = data.message.find((item: any) => item.type === 'file')
+    if (url && ['txt', 'md'].includes(view.ext) && Number(file?.size ?? file?.file_size) < 2000000) {
+        void loadTextPreview(url, view)
+    }
+}, { immediate: true })
 
 function hasMarkdown() {
     let hasMarkdown = false
@@ -1032,9 +1005,8 @@ function sendPlay(info: MusicInfo) {
     addMusic(info, 'current', true)
 }
 
-function openMerge(){
-    const seg = data.message[0]
-    if (!seg.content) {
+function openMerge(seg: any) {
+    if (!Array.isArray(seg.content)) {
         new PopInfo().add(PopType.ERR, $t('合并转发解析失败'))
         return
     }
@@ -1054,7 +1026,7 @@ function openMerge(){
     }[]
     let index = 0
     mergeData.messageList.forEach((item) => {
-        item.message.forEach((msg) => {
+        item.message?.forEach((msg) => {
             if (msg.type == 'image') {
                 imgList.push({
                     index: index,
@@ -1083,13 +1055,11 @@ function isFace(item: any) {
 
 //#region == 生命周期 ================================================================
 
+watch(() => data.message, segments => {
+    segments.forEach((item: MsgItemElem, index: number) => { if (item.type === 'text') parseText(index) })
+}, { immediate: true })
+
 onMounted(() => {
-    isMe.value =
-        Number(authStore.loginInfo.uin) ===
-        Number(data.sender.user_id)
-    if(globalMe) {
-        isMe.value = globalMe == 'Y'
-    }
     watch(
         () => chatStore.chatInfo.info.group_members.length,
         () => {
@@ -1106,31 +1076,29 @@ onMounted(() => {
             return item.user_id == data.sender.user_id
         },
     )[0]
-    for (let i = 0; i < data.message.length; i++) {
-        const item = data.message[i]
-        if(item.type == 'text') {
-            parseText(i)
-        }
-    }
     if (data._from_local_db && settingsStore.sysConfig.opt_no_auto_load_image !== true) {
         loadCachedImages()
-    }
-    if(isSuperFaceMsg()) {
-        msgBodyClass.value += ' super-face'
-    }
-    if(type != 'body') {
-        if(isMe.value && type != 'merge') {
-            msgBodyClass.value += ' me'
-        }
-        if(settingsStore.sysConfig.opt_ind_message === true) {
-            msgBodyClass.value += ' right'
-        }
     }
 })
 
 //#endregion
 </script>
 <style>
+.send-status {
+    font-size: 12px;
+    color: var(--color-font-2);
+    animation: show-send-status 0s 900ms backwards;
+}
+.send-status.failed { animation: none; color: var(--color-red, #bd4545); }
+@keyframes show-send-status { from { visibility: hidden; } }
+.file-download {
+    font: inherit;
+    cursor: pointer;
+    border: 0;
+    color: inherit;
+    background: transparent;
+    padding: 6px 10px;
+}
     .dev-local-tag {
         display: inline-block;
         padding: 1px 7px !important;
@@ -1138,58 +1106,43 @@ onMounted(() => {
         color: var(--color-font-2) !important;
     }
     .emoji-like {
-        flex-direction: row;
         display: flex;
         width: 100%;
+        padding-inline: 48px;
+        box-sizing: border-box;
     }
     .emoji-like-body {
         display: flex;
-        flex-direction: row;
         flex-wrap: wrap;
-        max-width: 30%;
-        margin-left: 50px;
-        margin-top: 10px;
+        gap: 4px;
+        margin-top: 4px;
     }
-    .emoji-like-body div {
+    .reaction-chip {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        min-height: 26px;
+        padding: 2px 8px;
+        border: 0;
+        border-radius: 9px;
         background: var(--color-card-1);
-        border-radius: 7px;
-        margin-right: 5px;
-        padding: 5px 15px;
-        margin-bottom: 5px;
+        color: var(--color-font-1);
+        font: inherit;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        cursor: pointer;
     }
-    .emoji-like-body img {
-        width: 15px;
-        height: 15px;
+    .reaction-chip:not(:disabled):hover { background: var(--color-card-2); }
+    .reaction-chip[aria-pressed="true"] {
+        background: color-mix(in srgb, var(--color-main) 18%, var(--color-card-1));
+        color: var(--color-main);
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-main) 45%, transparent);
     }
-    .emoji-like-body span {
-        color: var(--color-font-2);
-        margin-left: 10px;
-        font-size: 0.8rem;
-    }
-    .emoji-like-body .emoji {
-        width: 20px;
-        height: 20px;
-        font-size: 1rem;
-        margin: 0;
-    }
-    .emoji-like-body div.me-send{
-        background-color: var(--color-main);
-    }
-    .emoji-like-body div.me-send:hover {
-        background: var(--color-font);
-    }
-    .emoji-like-body > div.me-send span {
-        color: var(--color-font-r);
-    }
-
+    .reaction-chip:disabled { cursor: default; }
+    .reaction-chip .emoji-face { width: 17px; height: 17px; font-size: 15px; line-height: 17px; }
     @media (min-width: 992px) {
-        .emoji-like.me {
-            flex-direction: row-reverse;
-        }
-        .emoji-like.me > div.emoji-like-body {
-            flex-direction: row-reverse;
-            margin-right: -5px;
-        }
+        .emoji-like.me { justify-content: flex-end; }
     }
 
     .link-view-bilibili {

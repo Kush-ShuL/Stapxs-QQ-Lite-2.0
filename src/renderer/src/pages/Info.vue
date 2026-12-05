@@ -99,12 +99,13 @@
                 <div :name="$t('成员')">
                     <div class="search-view">
                         <label for="info-member-search" class="sr-only">{{ $t('搜索成员') }}</label>
-                        <input id="info-member-search" :placeholder="$t('搜索 ……')" @input="(e: Event) => searchList(e)">
+                        <input id="info-member-search" v-model="memberQuery" :placeholder="$t('搜索群名片、昵称或 QQ 号')">
                     </div>
+                    <p v-if="memberQuery && !filteredMembers.length" class="member-empty">{{ $t('没有找到匹配的群成员') }}</p>
                     <RecycleScroller
                         v-slot="{ item }"
                         class="member-scroller"
-                        :items="number_cache.length > 0 ? number_cache : chat.info.group_members"
+                        :items="filteredMembers"
                         :item-size="60"
                         key-field="user_id">
                         <div class="member-item edit">
@@ -161,7 +162,7 @@
                 <div>
                     <img alt="nk" :src="`https://q1.qlogo.cn/g?b=qq&s=0&nk=${showUserConfig.user_id}`">
                     <div>
-                        <a>{{ showUserConfig.card != '' ? showUserConfig.card : showUserConfig.nickname }}</a>
+                        <a>{{ showUserConfig.card || showUserConfig.nickname }}</a>
                         <span>{{ showUserConfig.user_id }}</span>
                     </div>
                     <font-awesome-icon
@@ -175,10 +176,8 @@
                     <div class="opt-item">
                         <font-awesome-icon :icon="['fas', 'clipboard-list']" />
                         <div>
-                            <label for="info-member-card">{{ $t('成员昵称') }}</label>
-                            <span>{{
-                                $t('啊吧啊吧……')
-                            }}</span>
+                            <label for="info-member-card">{{ $t('群名片') }}</label>
+
                         </div>
                         <input id="info-member-card" v-model="showUserConfigRaw.card"
                             style="width: 50%"
@@ -190,9 +189,7 @@
                         <font-awesome-icon :icon="['fas', 'clipboard-list']" />
                         <div>
                             <label for="info-member-title">{{ $t('成员头衔') }}</label>
-                            <span>{{
-                                $t('猪咪猪咪')
-                            }}</span>
+
                         </div>
                         <input id="info-member-title" v-model="showUserConfigRaw.title"
                             style="width: 50%"
@@ -207,18 +204,20 @@
                             <div>
                                 <label for="info-member-ban-min">{{ $t('禁言成员') }}</label>
                                 <span>{{
-                                    $t('要让小猫咪不许说话几分钟呢？')
+                                    $t('时长（分钟）')
                                 }}</span>
                             </div>
                             <input id="info-member-ban-min" v-model="mumberInfo.banMin"
                                 style="width: 50%"
                                 class="ss-input"
-                                type="text"
-                                @input="checkNumber"
-                                @change="banMumber($event, showUserConfig)">
+                                type="number" min="1" max="43200" step="1">
+                            <button type="button" class="ss-button" :disabled="!validBanMinutes || managing"
+                                @click="setMute(mumberInfo.banMin)">{{ $t('禁言') }}</button>
+                            <button v-if="getBanTimeMin(showUserConfig.shut_up_timestamp) > 0" type="button"
+                                class="ss-button" :disabled="managing" @click="setMute(0)">{{ $t('解除禁言') }}</button>
                         </div>
                         <button class="ss-button"
-                            @click="removeUser(showUserConfig.nickname, chat.show.id, showUserConfig.user_id)">
+                            :disabled="managing" @click="confirmRemoval">
                             {{ $t('移出群聊') }}
                         </button>
                     </template>
@@ -239,8 +238,9 @@ import 'vue-virtual-scroller/dist/vue-virtual-scroller.css'
 
 import { Connector } from '@renderer/function/connect'
 import { PopInfo, PopType } from '@renderer/function/base'
-import { toRaw, ref, nextTick } from 'vue'
-import { delay, getTrueLang } from '@renderer/function/utils/systemUtil'
+import { computed, watch, ref, nextTick } from 'vue'
+import { getOneBotResponseError } from '@renderer/function/utils/fileTransferUtil'
+import { getTrueLang } from '@renderer/function/utils/systemUtil'
 import { useAuthStore } from '@renderer/state/auth'
 import { useContactStore } from '@renderer/state/contact'
 import { useChatStore } from '@renderer/state/chat'
@@ -273,67 +273,63 @@ const { t: $t } = i18n.global
 const trueLang = getTrueLang()
 
 // Reactive state
-const number_cache = ref<any[]>([])
+const memberQuery = ref('')
+const managing = ref(false)
+const filteredMembers = computed(() => {
+    const query = memberQuery.value.trim().toLowerCase()
+    const members = props.chat.info.group_members
+    if (!query) return members
+    return members.filter((item: any) => [item.card, item.nickname, item.user_id]
+        .some(value => String(value ?? '').toLowerCase().includes(query)))
+})
+watch(() => props.chat.show.id, () => {
+    memberQuery.value = ''
+    showUserConfig.value = {}
+})
 const showUserConfig = ref<any>({})
 const showUserConfigRaw = ref<any>({})
 const mumberInfo = ref({
     banMin: 0,
 })
 
-/**
- * 移出群聊
- */
-function removeUser(nickname: string, group_id: number, user_id: number) {
-    const popInfo = {
-        title: $t('提醒'),
-        html: `<span>${$t('真的要将 {user} 移出群聊吗', { user: nickname })}</span>`,
-        button: [
-            {
-                text: $t('确定'),
-                fun: () => {
-                    Connector.send(
-                        'set_group_kick',
-                        {
-                            group_id: group_id,
-                            user_id: user_id,
-                        },
-                        'setGroupKick',
-                    )
-                    uiStore.popBoxList.shift()
-                    showUserConfig.value = {}
-                    const popInfo = {
-                        title: $t('操作'),
-                        html: `<span>${$t('正在确认操作……')}</span>`
-                    }
-                    uiStore.popBoxList.push(popInfo)
-                    // 稍微等一下再刷新成员列表
-                    delay(1000).then(() => {
-                        Connector.send(
-                            'get_group_member_list',
-                            { group_id: chatStore.chatInfo.show.id, no_cache: true },
-                            'getGroupMemberList',
-                        )
-                        return delay(1000)
-                    }).then(() => {
-                        Connector.send(
-                            'get_group_member_list',
-                            { group_id: chatStore.chatInfo.show.id, no_cache: true },
-                            'getGroupMemberList',
-                        )
-                        uiStore.popBoxList.shift()
-                    })
-                },
-            },
-            {
-                text: $t('取消'),
-                master: true,
-                fun: () => {
-                    uiStore.popBoxList.shift()
-                },
-            },
-        ],
+const validBanMinutes = computed(() => Number.isInteger(mumberInfo.value.banMin) && mumberInfo.value.banMin >= 1 && mumberInfo.value.banMin <= 43200)
+
+async function changeMember(action: string, member: any, params: Record<string, unknown>, onSuccess: () => void) {
+    if (managing.value) return
+    const groupId = props.chat.show.id
+    managing.value = true
+    try {
+        const response = await Connector.callRawApi(action, { group_id: groupId, user_id: member.user_id, ...params })
+        const error = getOneBotResponseError(response)
+        if (error) throw new Error(error)
+        if (props.chat.show.id === groupId) onSuccess()
+        new PopInfo().add(PopType.INFO, $t('操作成功'), true)
+    } catch (error) {
+        new PopInfo().add(PopType.ERR, $t('操作失败') + '：' + (error as Error).message)
+        if (showUserConfig.value === member) showUserConfigRaw.value = { ...member }
+    } finally {
+        managing.value = false
     }
-    uiStore.popBoxList.push(popInfo)
+}
+
+function confirmRemoval() {
+    const member = showUserConfig.value
+    const groupId = props.chat.show.id
+    uiStore.popBoxList.push({
+        title: $t('移出群聊'),
+        html: '<span>' + $t('确定移出成员 {id}？', { id: String(Number(member.user_id)) }) + '</span>',
+        button: [
+            { text: $t('移出群聊'), fun: () => {
+                uiStore.popBoxList.shift()
+                if (props.chat.show.id !== groupId) return
+                void changeMember('set_group_kick', member, {}, () => {
+                    props.chat.info.group_members = props.chat.info.group_members.filter((item: any) => item.user_id !== member.user_id)
+                    showUserConfig.value = {}
+                })
+            } },
+            { text: $t('取消'), master: true, fun: () => uiStore.popBoxList.shift() },
+        ],
+    })
 }
 
 function copyText(text: any) {
@@ -348,112 +344,28 @@ function copyText(text: any) {
     )
 }
 
-function banMumber(event: Event, info: any) {
-    const value = (event.target as HTMLInputElement).value
-    if (value !== '') {
-        const num = parseInt(value)
-        if (num > 0) {
-            const popInfo = {
-                title: $t('操作'),
-                html: `<span>${$t('确认禁言？')}</span>`,
-                button: [
-                    {
-                        text: $t('确认'),
-                        fun: () => {
-                            const name = authStore.jsonMap.ban_mumber?.name
-                            if (name)
-                                Connector.send(name, {
-                                    group_id: chatStore.chatInfo.show.id,
-                                    user_id: info.user_id,
-                                    duration: num * 60,
-                                }, 'banMumber')
-                            uiStore.popBoxList.shift()
-                            closeChatInfoPan()
-                        },
-                    },
-                    {
-                        text: $t('取消'),
-                        master: true,
-                        fun: () => {
-                            showUserConfigRaw.value = JSON.parse(JSON.stringify(info))
-                            uiStore.popBoxList.shift()
-                        },
-                    },
-                ],
-            }
-            uiStore.popBoxList.push(popInfo)
-        }
-    }
+function setMute(minutes: number) {
+    if (minutes !== 0 && !validBanMinutes.value) return
+    const member = showUserConfig.value
+    void changeMember(authStore.jsonMap.ban_mumber?.name ?? 'set_group_ban', member, { duration: minutes * 60 }, () => {
+        member.shut_up_timestamp = minutes ? Math.floor(Date.now() / 1000) + minutes * 60 : 0
+    })
 }
 
-function updateMumberCard(event: Event, info: any) {
-    const value = (event.target as HTMLInputElement).value
-    if (showUserConfig.value.card !== value) {
-        const popInfo = {
-            title: $t('操作'),
-            html: `<span>${$t('确认修改昵称？')}</span>`,
-            button: [
-                {
-                    text: $t('确认'),
-                    fun: () => {
-                        const name = authStore.jsonMap.set_group_nickname?.name
-                        if(name)
-                            Connector.send(name, {
-                                group_id: chatStore.chatInfo.show.id,
-                                user_id: info.user_id,
-                                card: value,
-                            }, 'updateGroupMemberInfo')
-                        uiStore.popBoxList.shift()
-                        closeChatInfoPan()
-                    },
-                },
-                {
-                    text: $t('取消'),
-                    master: true,
-                    fun: () => {
-                        showUserConfigRaw.value = JSON.parse(JSON.stringify(info))
-                        uiStore.popBoxList.shift()
-                    },
-                },
-            ],
-        }
-        uiStore.popBoxList.push(popInfo)
-    }
+function updateMumberCard(event: Event, member: any) {
+    const card = (event.target as HTMLInputElement).value
+    if (member.card === card) return
+    void changeMember(authStore.jsonMap.set_group_nickname?.name ?? 'set_group_card', member, { card }, () => {
+        member.card = card
+        const row = props.chat.info.group_members.find((item: any) => item.user_id === member.user_id)
+        if (row) row.card = card
+    })
 }
 
-function updateMumberTitle(event: Event, info: any) {
-    const value = (event.target as HTMLInputElement).value
-    if (showUserConfig.value.card !== value) {
-        const popInfo = {
-            title: $t('操作'),
-            html: `<span>${$t('确认修改头衔？')}</span>`,
-            button: [
-                {
-                    text: $t('确认'),
-                    fun: () => {
-                        const name = authStore.jsonMap.set_group_title?.name
-                        if(name)
-                            Connector.send(name, {
-                                group_id: chatStore.chatInfo.show.id,
-                                user_id: info.user_id,
-                                special_title: value,
-                            }, 'updateGroupMemberInfo')
-                        uiStore.popBoxList.shift()
-                        closeChatInfoPan()
-                    },
-                },
-                {
-                    text: $t('取消'),
-                    master: true,
-                    fun: () => {
-                        showUserConfigRaw.value = JSON.parse(JSON.stringify(info))
-                        uiStore.popBoxList.shift()
-                    },
-                },
-            ],
-        }
-        uiStore.popBoxList.push(popInfo)
-    }
+function updateMumberTitle(event: Event, member: any) {
+    const title = (event.target as HTMLInputElement).value
+    if (member.title === title) return
+    void changeMember(authStore.jsonMap.set_group_title?.name ?? 'set_group_special_title', member, { special_title: title }, () => { member.title = title })
 }
 
 function getBanTimeMin(endTime: number) {
@@ -467,18 +379,6 @@ function getBanTimeMin(endTime: number) {
         return Math.floor(time / 1000 / 60)
     } else {
         return 0
-    }
-}
-
-function checkNumber(event: Event) {
-    const value = (event.target as HTMLInputElement).value
-    if (value !== '') {
-        const num = parseInt(value)
-        if (isNaN(num)) {
-            (event.target as HTMLInputElement).value = ''
-        } else if (num < 0) {
-            (event.target as HTMLInputElement).value = '0'
-        }
     }
 }
 
@@ -536,43 +436,33 @@ function moreConfig(info: any) {
         showUserConfig.value = info
         showUserConfigRaw.value = JSON.parse(JSON.stringify(info))
         // 初始化一些内容
-        mumberInfo.value.banMin = getBanTimeMin(info.shut_up_timestamp)
+        mumberInfo.value.banMin = getBanTimeMin(info.shut_up_timestamp) || 10
     } else {
         copyText(info.user_id)
     }
 }
 
-function searchList(event: Event) {
-    const value = (event.target as HTMLInputElement).value
-    if (value !== '') {
-        number_cache.value = toRaw(props.chat.info.group_members)
-        number_cache.value = number_cache.value.filter((item: any) => {
-            const name =
-                item.card.toLowerCase() +
-                '(' +
-                item.nickname.toLowerCase() +
-                ')'
-            const id = item.user_id
-            return (
-                name.indexOf(value.toLowerCase()) != -1 ||
-                id.toString() === value
-            )
-        })
-    } else {
-        number_cache.value = [] as any[]
-    }
+function openMoreConfig(userId: number) {
+    const member = props.chat.info.group_members.find((item: any) => String(item.user_id) === String(userId))
+    if (member) moreConfig(member)
 }
+function confirmRemovalById(userId: number) {
+    openMoreConfig(userId)
+    if (String(showUserConfig.value.user_id) === String(userId)) confirmRemoval()
+}
+defineExpose({ openMoreConfig, confirmRemovalById })
 
 function canEditMember(role: string) {
     return (
         props.chat.info.me_info.role === 'owner' ||
         (props.chat.info.me_info.role === 'admin'
-         && role !== 'owner') // 管理员不能编辑群主
+         && role === 'member') // 管理员不能编辑群主
     )
 }
 </script>
 
 <style scoped>
+    .member-empty { margin: 12px 20px; color: var(--color-font-2); }
     .search-view {
         background: transparent !important;
         padding: 0 20px;

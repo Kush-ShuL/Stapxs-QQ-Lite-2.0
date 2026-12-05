@@ -47,26 +47,6 @@
 .message.me.right > img {
     margin: 10px 0 0 15px !important;
 }
-.message > div.sending {
-    width: 13px;
-    height: auto;
-    display: none;
-    align-items: flex-end;
-    margin-left: 10px;
-    margin-right: 10px;
-    margin-bottom: 3px;
-}
-.message > div.sending.me {
-    display: flex;
-}
-.message > div.sending.right.me {
-    display: none;
-}
-.message > div.sending.left.me > svg {
-    animation: rotate 1.5s linear infinite;
-    color: var(--color-font-2);
-    width: 0.8rem;
-}
 
 .message-body {
     color: var(--color-font);
@@ -487,9 +467,9 @@ div:has(> .msg-img.long-img.light)::after {
     margin: 5px 0 0 0;
 }
 .msg-file > div:nth-child(2) {
-    background: #0000002e;
-    border-radius: 100%;
-    margin-left: 40px;
+    align-self: center;
+    border-radius: 6px;
+    margin-left: 12px;
     margin-right: 5px;
     cursor: pointer;
 }
@@ -817,17 +797,6 @@ span.user-title.robot {
         display: unset !important;
     }
 
-    .message > div.sending.right.me {
-        display: flex;
-    }
-    .message > div.sending.left.me {
-        display: none;
-    }
-    .message > div.sending.right.me > svg {
-        animation: rotate 1.5s linear infinite;
-        color: var(--color-font-2);
-        width: 0.75rem;
-    }
 }
 
 @media (max-width: 500px) {

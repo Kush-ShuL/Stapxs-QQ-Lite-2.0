@@ -92,6 +92,7 @@ export const optDefault: { [key: string]: any } = {
     chatview_name: '',
     opt_fast_animation: false,
     chat_more_blur: false,
+    backdrop_blur: 12,
     glass_effect: false,
     initial_scale: 0.85,
     fs_adaptation: 0,
@@ -489,17 +490,11 @@ function changeTheme(id: number) {
 function changeChatView(name: string | undefined) {
     const uiStore = useUIStore()
     const safeName = (name || '').toString().replaceAll(/(^['"])|(['"]$)/g, '').trim()
-    if (safeName) {
-        uiStore.pageView.chatView = markRaw(
-            defineAsyncComponent(
-                () => import(`@renderer/pages/chat-view/${safeName}.vue`),
-            ),
-        )
-    } else {
-        uiStore.pageView.chatView = markRaw(
-            defineAsyncComponent(() => import('@renderer/pages/Chat.vue')),
-        )
-    }
+    const views = import.meta.glob<typeof import('../pages/Chat.vue')>('../pages/chat-view/*.vue')
+    const loader = views['../pages/chat-view/' + safeName + '.vue']
+    uiStore.pageView.chatView = markRaw(defineAsyncComponent(
+        loader ?? (() => import('@renderer/pages/Chat.vue')),
+    ))
 }
 
 // =============== 设置基础功能 ===============

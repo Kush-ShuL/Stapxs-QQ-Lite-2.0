@@ -5379,6 +5379,8 @@ dependencies = [
  "webkit2gtk",
  "window-vibrancy",
  "windows 0.61.3",
+ "windows-collections",
+ "windows-core 0.61.2",
  "windows-result 0.3.4",
  "winver",
 ]

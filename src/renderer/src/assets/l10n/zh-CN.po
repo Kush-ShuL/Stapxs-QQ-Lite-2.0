@@ -138,7 +138,7 @@ msgstr ""
 msgid "预览图片"
 msgstr ""
 
-msgid "一个兼容 OneBot 的非官方网页版 QQ 客户端"
+msgid "一个兼容 OneBot 的非官方 QQ 客户端"
 msgstr ""
 
 msgid "联系人"
@@ -622,6 +622,37 @@ msgid "背景图片"
 msgstr ""
 
 msgid "嘿嘿嘿（痴呆"
+msgstr ""
+
+msgid "输入消息"
+msgstr ""
+
+msgid "更多功能"
+msgstr ""
+
+msgid "发送失败"
+msgstr ""
+
+
+msgid "表态"
+msgstr ""
+
+msgid "全部表态"
+msgstr ""
+
+msgid "表态失败"
+msgstr ""
+
+msgid "按钮"
+msgstr ""
+
+msgid "按钮暂不可用"
+msgstr ""
+
+msgid "操作失败"
+msgstr ""
+
+msgid "模糊强度"
 msgstr ""
 
 msgid "背景模糊"

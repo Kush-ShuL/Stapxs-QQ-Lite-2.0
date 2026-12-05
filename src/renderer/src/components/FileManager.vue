@@ -1,6 +1,6 @@
 <template>
     <div class="file-manager">
-        <BcTab class="file-manager-tabs">
+        <BcTab ref="tabs" class="file-manager-tabs">
             <div :name="$t('下载')">
                 <div v-if="downloadTasks.length === 0" class="empty-tip">
                     {{ $t('暂无下载任务') }}
@@ -20,6 +20,7 @@
                             </div>
                             <span>{{ formatSize(task.downloaded) }} / {{ formatSize(task.fileSize) }}</span>
                         </div>
+                        <span v-if="task.status === 'failed'" class="task-error">{{ task.error }}</span>
                     </div>
                     <div class="task-actions">
                         <font-awesome-icon v-if="task.status === 'downloading'"
@@ -46,6 +47,7 @@
                             </div>
                             <span>{{ formatSize(task.uploaded) }} / {{ formatSize(task.fileSize) }}</span>
                         </div>
+                        <span v-if="task.status === 'failed'" class="task-error">{{ task.error }}</span>
                     </div>
                     <div class="task-actions">
                         <font-awesome-icon v-if="task.status === 'uploading'"
@@ -83,6 +85,7 @@
     const downloadTasksState = ref<TransferTask[]>([])
     const uploadTasksState = ref<TransferTask[]>([])
     const panelVisibleState = ref(false)
+    const activeTransferTab = ref(0)
 
     // 存储下载任务的取消回调
     const downloadCancelCallbacks = new Map<string, () => void>()
@@ -135,7 +138,8 @@
             createdAt: Date.now(),
             updatedAt: Date.now()
         }
-        downloadTasksState.value.push(task)
+        activeTransferTab.value = 0
+        downloadTasksState.value.unshift(task)
         openPanel()
 
         let handle: { cancel: () => void, cleanup: () => void } = {
@@ -265,7 +269,8 @@
             createdAt: Date.now(),
             updatedAt: Date.now()
         }
-        uploadTasksState.value.push(task)
+        activeTransferTab.value = 1
+        uploadTasksState.value.unshift(task)
         openPanel()
 
         // 存储回调供 completeUploadTask/failUploadTask 调用
@@ -394,9 +399,11 @@
 </script>
 
 <script setup lang="ts">
-    import { computed } from 'vue'
+    import { computed, watch, useTemplateRef } from 'vue'
     import { Tab as BcTab } from 'vue3-bcui'
 
+    const tabs = useTemplateRef<InstanceType<typeof BcTab>>('tabs')
+    watch([activeTransferTab, () => downloadTasksState.value.length, () => uploadTasksState.value.length], () => tabs.value?.tabSelect(activeTransferTab.value), { flush: 'post' })
     const downloadTasks = computed(() => downloadTasksState.value)
     const uploadTasks = computed(() => uploadTasksState.value)
 

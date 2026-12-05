@@ -20,7 +20,7 @@
             'background-position': settingsStore.sysConfig.chat_background_align ?? 'center',
             'background-size': settingsStore.sysConfig.chat_background_fit ?? 'cover'
         }"
-        @v-move-right.prevent="exitWin()">
+        @v-move-right.self.prevent="onChatSwipe">
         <slot name="chat-extra" />
         <!-- 聊天基本信息 -->
         <div class="info">
@@ -45,7 +45,7 @@
                     </template>
                     <template v-else>
                         {{
-                            list[list.length - 1] ? $t('上次消息 - {time}', {
+                            list.at(-1)?.time && Number.isFinite(Number(list.at(-1)?.time)) ? $t('上次消息 - {time}', {
                                 time: Intl.DateTimeFormat(trueLang, {
                                     hour: 'numeric',
                                     minute: 'numeric',
@@ -102,6 +102,9 @@
                             :selected="multipleSelectList.includes(msgIndex.message_id) || tags.menuDisplay.menuSelectedMsgId == msgIndex.message_id"
                             :data="msgIndex"
                             :image-list-header="chatImg"
+                            :bot-interactive="!composerDisabled" @bot-command="botCommand"
+                            :can-react="canReact && !msgIndex.fake_msg"
+                            @react="sendRespond"
                             @click="msgClick($event, msgIndex)"
                             @show-menu="showMsgMeun"
                             @scroll-to-msg="jumpToQuotedMessage"
@@ -111,8 +114,8 @@
                         <!-- 其他通知消息 -->
                         <NoticeBody v-else-if="msgIndex.post_type === 'notice'"
                             :id="uuid()"
-                            :key="'notice-' + index"
-                            :data="msgIndex" />
+                            :key="'notice-' + (msgIndex.message_id ?? index)"
+                            :data="msgIndex" @reedit="reedit" />
                     </template>
                 </TransitionGroup>
             </template>
@@ -135,6 +138,9 @@
                             :selected="multipleSelectList.includes(msgIndex.message_id) || tags.menuDisplay.menuSelectedMsgId == msgIndex.message_id"
                             :data="msgIndex"
                             @scroll-to-msg="scrollToMsg"
+                            :bot-interactive="!composerDisabled" @bot-command="botCommand"
+                            :can-react="canReact && !msgIndex.fake_msg"
+                            @react="sendRespond"
                             @show-menu="showMsgMeun"
                             @image-loaded="imgLoadedScroll"
                             @left-move="replyMsg" />
@@ -256,34 +262,6 @@
                         <span>{{ $t('取消') }}</span>
                     </div>
                 </div>
-                <!-- 图片指示器 -->
-                <Transition name="img-pan">
-                    <div v-show="imgCache.size > 0"
-                        :class="{
-                            'img-pan': true,
-                            'ss-card': true,
-                        }"
-                        @wheel="($event.currentTarget as HTMLElement).scrollLeft += $event.deltaY">
-                        <div class="imgs">
-                            <div v-for="[key, value] in imgCache"
-                                :key="'imgCache-' + key">
-                                <div class="img-btns">
-                                    <div @click="editImg(key)">
-                                        <font-awesome-icon :icon="['fas', 'pencil']" />
-                                    </div>
-                                    <hr>
-                                    <div @click="deleteImg(key)">
-                                        <font-awesome-icon style="color: var(--color-red)" :icon="['fas', 'xmark']" />
-                                    </div>
-                                </div>
-                                <div class="img">
-                                    <img :src="value" :alt="`[SQ:${key}]`">
-                                </div>
-                                <span>#{{ key }}</span>
-                            </div>
-                        </div>
-                    </div>
-                </Transition>
                 <!-- 搜索指示器 -->
                 <div :class="details[3].open ? 'search-tag show' : 'search-tag'">
                     <font-awesome-icon :icon="['fas', 'search']" />
@@ -296,8 +274,7 @@
                 <div :class="tags.isReply ? 'replay-tag show' : 'replay-tag'">
                     <font-awesome-icon :icon="['fas', 'reply']" />
                     <span>{{
-                        selectedMsg === null ?
-                            '' : selectedMsg.sender.nickname + ': ' + getMsgRawTxt(selectedMsg)
+                        replyTarget ? replyTarget.sender.nickname + ': ' + getMsgRawTxt(replyTarget) : ''
                     }}</span>
                     <div @click="cancelReply">
                         <font-awesome-icon :icon="['fas', 'xmark']" />
@@ -328,7 +305,7 @@
                         :title="$t('图片')"
                         @click="runSelectImg">
                         <font-awesome-icon :icon="['fas', 'image']" />
-                        <input id="choice-pic" type="file" style="display: none"
+                        <input id="choice-pic" type="file" multiple accept="image/*" @click.stop style="display: none"
                             @change="selectImg">
                         <label for="choice-pic" class="sr-only">{{ $t('选择图片') }}</label>
                     </div>
@@ -336,7 +313,7 @@
                         :title="$t('文件')"
                         @click="runSelectFile">
                         <font-awesome-icon :icon="['fas', 'folder']" />
-                        <input id="choice-file" type="file"
+                        <input id="choice-file" type="file" multiple @click.stop
                             style="display: none" @change="selectFile">
                         <label for="choice-file" class="sr-only">{{ $t('选择文件') }}</label>
                     </div>
@@ -362,84 +339,65 @@
                 </div>
             </div>
             <!-- 消息发送框 -->
-            <div>
-                <div v-menu.prevent="_=>moreFunClick()"
+            <section class="chat-composer">
+                <button v-menu.prevent="_=>moreFunClick()" type="button" class="composer-tool"
+                    :title="$t('更多功能')" :aria-label="$t('更多功能')"
                     @click="moreFunClick(settingsStore.sysConfig.quick_send)">
                     <font-awesome-icon v-if="tags.showMoreDetail || details.find(item => item.open)" :icon="['fas', 'minus']" />
                     <font-awesome-icon v-else-if="settingsStore.sysConfig.quick_send == 'default'" :icon="['fas', 'plus']" />
                     <font-awesome-icon v-else-if="settingsStore.sysConfig.quick_send == 'img'" :icon="['fas', 'image']" />
                     <font-awesome-icon v-else-if="settingsStore.sysConfig.quick_send == 'file'" :icon="['fas', 'folder']" />
                     <font-awesome-icon v-else-if="settingsStore.sysConfig.quick_send == 'face'" :icon="['fas', 'face-laugh']" />
-                </div>
-                <div>
-                    <form @submit="mainSubmit">
-                        <template v-if="!Option.get('use_breakline')">
-                            <label for="main-input" class="sr-only">{{ $t('消息输入框') }}</label>
-                            <input
-                                id="main-input"
-                                ref="mainInput"
-                                v-model="msg"
-                                type="text"
-                                autocomplete="off"
-                                :disabled="uiStore.openSideBar || chat.info.me_info.shut_up_timestamp > 0"
-                                :placeholder="
-                                    chat.info.me_info.shut_up_timestamp > 0
-                                        ? $t('已被禁言至：{time}', {
-                                            time: Intl.DateTimeFormat(
-                                                trueLang, getTimeConfig(
-                                                    new Date(chat.info.me_info.shut_up_timestamp * 1000),
-                                                ),
-                                            ).format(new Date(chat.info.me_info.shut_up_timestamp * 1000)),
-                                        }) : ''"
-                                @paste="addImg"
-                                @keydown="mainAtKey"
-                                @keyup="mainKeyUp"
-                                @click="selectSQIn"
-                                @input="handleInput">
-                        </template>
-                        <template v-else>
-                            <label for="main-input-ex" class="sr-only">{{ $t('消息输入框') }}</label>
-                            <textarea id="main-input-ex"
-                                ref="mainInput"
-                                v-model="msg"
-                                type="text"
-                                :disabled="uiStore.openSideBar"
-                                @paste="addImg"
-                                @keydown="mainKey"
-                                @keyup="mainKeyUp"
-                                @click="selectSQIn"
-                                @input="handleInput"
-                                @compositionstart="handleCompositionStart"
-                                @compositionend="handleCompositionEnd" />
-                        </template>
-                    </form>
-                    <slot name="main-input-button" />
-                    <div @click="sendMsg('sendMsgBack')">
-                        <font-awesome-icon v-if="details[3].open" :icon="['fas', 'search']" />
-                        <font-awesome-icon v-else :icon="['fas', 'angle-right']" />
-                    </div>
-                </div>
-            </div>
+                </button>
+                <form @submit.prevent="sendMsg()">
+                    <MessageEditor ref="mainInput" v-model="msg"
+                        :segments="sendCache" :images="imgCache" :chat-id="chat.show.id"
+                        :multiline="!!Option.get('use_breakline')" :disabled="composerDisabled"
+                        :placeholder="muted ? $t('已被禁言至：{time}', { time: new Date(chat.info.me_info.shut_up_timestamp * 1000).toLocaleString() }) : details[3].open ? $t('搜索 ……') : $t('输入消息')"
+                        @files="pasteFiles" @edit-image="editImg"
+                        @keydown="mainKey" @keyup="mainKeyUp"
+                        @compositionstart="handleCompositionStart" @compositionend="handleCompositionEnd" />
+                </form>
+                <slot name="main-input-button" />
+                <font-awesome-icon v-if="details[3].open" class="composer-search" :icon="['fas', 'search']" />
+                <button v-else type="button" class="composer-send" :title="$t('发送')" :aria-label="$t('发送')"
+                    :disabled="composerDisabled || pendingImages > 0 || !msg.trim()" @click="sendMsg()">
+                    <font-awesome-icon :icon="['fas', 'arrow-up']" />
+                </button>
+            </section>
             <div />
         </div>
         <!-- 合并转发消息预览器 -->
         <MergePan ref="mergePan" />
         <!-- 消息右击菜单 -->
         <Teleport to="body">
-            <div :class="'msg-menu' + (['linux', 'win32'].includes(backend.platform ?? '') ? ' withBar' : '')">
-                <div v-show="tags.showMsgMenu" class="msg-menu-bg" @click="closeMsgMenu" />
-                <div id="msgMenu" :class="tags.showMsgMenu ?
+            <div v-show="tags.showMsgMenu" class="msg-menu" @keydown.esc.stop="closeMsgMenu">
+                <div v-show="tags.showMsgMenu" class="msg-menu-bg" @click="closeMsgMenu" @contextmenu.prevent="closeMsgMenu" />
+                <div ref="menuStack" class="message-menu-stack">
+                    <section v-if="tags.menuDisplay.showRespond && canReact" class="reaction-card" :aria-label="$t('表态')">
+                        <header><span>{{ $t('表态') }}</span>
+                            <button type="button" class="reaction-expand" :aria-expanded="tags.menuDisplay.respond"
+                                aria-controls="all-reactions" @click="expandReactions()">{{ $t('全部') }}</button>
+                        </header>
+                        <div class="reaction-grid">
+                            <button v-for="num in responseIds.slice(0, 6)" :key="num" type="button"
+                                :title="Emoji.get(num)?.description" :aria-label="Emoji.get(num)?.description"
+                                :aria-pressed="reactionSelected(num)" @click="sendRespond(num, selectedMsg)">
+                                <EmojiFace :emoji="Emoji.get(num)" />
+                            </button>
+                        </div>
+                    </section>
+                    <section v-if="tags.menuDisplay.respond && canReact" id="all-reactions" class="reaction-card reaction-palette" :aria-label="$t('全部表态')">
+                        <div class="reaction-grid">
+                            <button v-for="num in responseIds" :key="num" type="button"
+                                :title="Emoji.get(num)?.description" :aria-label="Emoji.get(num)?.description"
+                                :aria-pressed="reactionSelected(num)" @click="sendRespond(num, selectedMsg)">
+                                <EmojiFace :emoji="Emoji.get(num)" />
+                            </button>
+                        </div>
+                    </section>
+                <div id="msgMenu" tabindex="-1" :class="tags.showMsgMenu ?
                     'ss-card msg-menu-body show' : 'ss-card msg-menu-body'">
-                    <div v-if="chatStore.chatInfo.show.type == 'group'"
-                        v-show="tags.menuDisplay.showRespond"
-                        :class="'ss-card respond' + (tags.menuDisplay.respond ? ' open' : '')">
-                        <template v-for="(num, index) in Emoji.responseId" :key="'respond-' + num">
-                            <EmojiFace :emoji="Emoji.get(num)!"
-                                @click="sendRespond(num)" />
-                            <font-awesome-icon v-if="index == 4" :icon="['fas', 'angle-up']"
-                                @click="tags.menuDisplay.respond = true" />
-                        </template>
-                    </div>
                     <div v-show="tags.menuDisplay.add" @click="forwardSelf()">
                         <div><font-awesome-icon :icon="['fas', 'plus']" /></div>
                         <a>{{ $t('+ 1') }}</a>
@@ -497,7 +455,7 @@
                     </div>
                     <div v-show="tags.menuDisplay.config"
                         @click="openChatInfoPan();
-                                ($refs.infoRef as any).openMoreConfig(selectedMsg?.sender.user_id);
+                                infoPanel?.openMoreConfig(selectedMsg?.sender.user_id);
                                 closeMsgMenu();">
                         <div><font-awesome-icon :icon="['fas', 'cog']" /></div>
                         <a>{{ $t('成员设置') }}</a>
@@ -512,6 +470,7 @@
                     </div>
                 </div>
             </div>
+                </div>
         </Teleport>
         <!-- 群 / 好友信息弹窗 -->
         <Transition name="chat-info-float" :duration="{ enter: 300, leave: 200 }">
@@ -564,6 +523,7 @@ import { i18n } from '@renderer/main'
 import SendUtil from '@renderer/function/sender'
 import Option, { get } from '@renderer/function/option'
 import Info from '@renderer/pages/Info.vue'
+import MessageEditor from '@renderer/components/MessageEditor.vue'
 import MsgBody from '@renderer/components/MsgBody.vue'
 import NoticeBody from '@renderer/components/NoticeBody.vue'
 import FacePan from '@renderer/components/FacePan.vue'
@@ -572,6 +532,7 @@ import imageCompression from 'browser-image-compression'
 
 import {
     ref,
+    computed,
     watch,
     onMounted,
     onBeforeUnmount,
@@ -586,7 +547,8 @@ import { v4 as uuid } from 'uuid'
 import {
 	scrollToMsg,
     downloadFile,
-    loadHistory as loadHistoryFirst,
+    useLocalStorage,
+    loadHistoryMessage,
     loadMoreHistoryMessages,
     shouldAutoFocus,
 	vMenu,
@@ -606,16 +568,14 @@ import {
     isShowTime,
     isDeleteMsg,
     getImageUrlData,
-    getDifferencesWithRanges
 } from '@renderer/function/utils/msgUtil'
 import { Logger, LogType, PopInfo, PopType } from '@renderer/function/base'
 import { Connector } from '@renderer/function/connect'
-import { appendHistoryForQuotedMessage } from '@renderer/function/msg'
+import { appendHistoryForQuotedMessage, recallMessage } from '@renderer/function/msg'
 import { loadHistoryToQuotedMessage } from '@renderer/function/utils/quotedMessage'
 import { keepQuotedMessageInView } from '@renderer/function/utils/quotedScroll'
 import { useQuotedMessagesStore } from '@renderer/state/quotedMessages'
 import {
-    BaseChatInfoElem,
     MsgItemElem,
     SQCodeElem,
     GroupMemberInfoElem,
@@ -625,6 +585,7 @@ import {
 } from '@renderer/function/elements/information'
 import { backend } from '@renderer/runtime/backend'
 import { toBackgroundImageStyle } from '@renderer/function/utils/backgroundUtil'
+import { cacheRecentMessages, recentChatKey } from '@renderer/function/utils/recentMessages'
 import { dbGetBefore, dbGetBeforeByTime, dbSearchMessages } from '@renderer/function/utils/localHistoryUtil'
 import {
     createHistoryEcho,
@@ -685,11 +646,41 @@ function cancelReplyJump() {
 }
 
 watch(() => quotedMessages.scopeVersion, cancelReplyJump, { flush: 'sync' })
+const infoPanel = useTemplateRef<InstanceType<typeof Info>>('infoRef')
 const mergePan = useTemplateRef<InstanceType<typeof MergePan>>('mergePan')
 const msgPan = useTemplateRef<HTMLDivElement>('msgPan')
 const chatPadding = useTemplateRef<HTMLSpanElement>('chatPadding')
 const sendMore = useTemplateRef<HTMLDivElement>('sendMore')
-const mainInput = useTemplateRef<HTMLInputElement | HTMLTextAreaElement>('mainInput')
+const mainInput = useTemplateRef<InstanceType<typeof MessageEditor>>('mainInput')
+const muted = ref(false)
+watch(() => chat.info.me_info.shut_up_timestamp, (until, _, onCleanup) => {
+    let timer: number | undefined
+    const update = () => {
+        const remaining = Number(until) * 1000 - Date.now()
+        muted.value = remaining > 0
+        if (muted.value) timer = window.setTimeout(update, Math.min(remaining, 2147483647))
+    }
+    update()
+    onCleanup(() => clearTimeout(timer))
+}, { immediate: true })
+const composerDisabled = computed(() => uiStore.openSideBar || muted.value)
+const reactionHistory = useLocalStorage<Record<string, number[]>>('reaction-history', {})
+const canReact = computed(() => !settingsStore.sysConfig.close_respond && !!authStore.jsonMap?.send_respond?.name &&
+    (chat.show.type === 'group' || authStore.jsonMap.send_respond.name === 'set_msg_emoji_like'))
+const reactionsInFlight = new Set<string>()
+const menuStack = useTemplateRef<HTMLElement>('menuStack')
+function reactionSelected(id: number) {
+    return !!selectedMsg.value?.emoji_like?.some((item: any) => String(item.emoji_id) === String(id) && item.is_clicked)
+}
+const responseIds = computed(() => {
+    const ranked = new Map<number, number>()
+    if (settingsStore.sysConfig.record_recent_emoji !== 'none') {
+        for (const id of reactionHistory.value[authStore.loginInfo.uin] ?? []) {
+            ranked.set(id, settingsStore.sysConfig.record_recent_emoji === 'order' ? 1 : (ranked.get(id) ?? 0) + 1)
+        }
+    }
+    return [...new Set([...Array.from(ranked.keys()).sort((a, b) => ranked.get(b)! - ranked.get(a)!), ...Emoji.responseId])]
+})
 
 type ForwardAction = 'single-message' | 'individual-messages' | 'merged-messages'
 
@@ -746,9 +737,11 @@ const details = ref([
 const msgMenus = ref<any[]>([])
 const NewMsgNum = ref(0)
 const msg = ref('')
-const oldMsg = ref('')
+const pendingImages = ref(0)
+let draftVersion = 0
 const imgCache = ref(new Map<number, string>())
 const sendCache = ref<MsgItemElem[]>([])
+const replyTarget = ref<any>(null)
 const selectedMsg = ref<{ [key: string]: any } | null>(null)
 const selectCache = ref('')
 const atFindList = ref<GroupMemberInfoElem[] | null>(null)
@@ -858,6 +851,9 @@ function resetState() {
 
 watch(() => chat, () => {
     resetState()
+    draftVersion++
+    pendingImages.value = 0
+    msg.value = ''
     sendCache.value = []
     imgCache.value.clear()
     multipleSelectList.value = []
@@ -871,9 +867,9 @@ watch(() => chat, () => {
     if (session) history.add(session)
 })
 
-watch(() => msg.value, (_newMsg, oldMsgVal) => {
-    oldMsg.value = oldMsgVal
-    scheduleResizeMainInput()
+watch(msg, () => {
+    handleInput()
+    scheduleChatPaddingUpdate()
 })
 
 onMounted(() => {
@@ -907,11 +903,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+    draftVersion++
     cancelReplyJump()
-    if (resizeMainInputFrame !== null) {
-        cancelAnimationFrame(resizeMainInputFrame)
-        resizeMainInputFrame = null
-    }
     if (chatPaddingFrame !== null) {
         cancelAnimationFrame(chatPaddingFrame)
         chatPaddingFrame = null
@@ -922,27 +915,12 @@ onBeforeUnmount(() => {
     }
 })
 
-let resizeMainInputFrame: number | null = null
+
 let chatPaddingFrame: number | null = null
 let sendMoreResizeObserver: ResizeObserver | null = null
 let chatPaddingAfterUpdate: Array<() => void> = []
-// scrollHeight includes a small browser-dependent inner gap for this textarea style.
-// Keep the existing compact visual height, but make the adjustment explicit.
-const TEXTAREA_SCROLL_HEIGHT_COMPACT_OFFSET = 4
-
-function scheduleResizeMainInput(target?: HTMLTextAreaElement | HTMLInputElement | null, keepBottom = false) {
-    // The template switches between input and textarea, so measure only after Vue
-    // has applied the branch and coalesce rapid input changes into one frame.
-    nextTick(() => {
-        if (resizeMainInputFrame !== null) {
-            cancelAnimationFrame(resizeMainInputFrame)
-        }
-        resizeMainInputFrame = requestAnimationFrame(() => {
-            resizeMainInputFrame = null
-            resizeMainInput(target ?? mainInput.value)
-            scheduleChatPaddingUpdate(keepBottom ? () => scrollBottom() : undefined)
-        })
-    })
+function scheduleResizeMainInput(_target?: undefined, keepBottom = false) {
+    nextTick(() => scheduleChatPaddingUpdate(keepBottom ? () => scrollBottom() : undefined))
 }
 
 function updateChatPadding() {
@@ -994,56 +972,6 @@ function setupChatPaddingObserver() {
     scheduleChatPaddingUpdate()
 }
 
-function resizeMainInput(target?: HTMLTextAreaElement | HTMLInputElement | null) {
-    const input = target ?? mainInput.value
-    if (!input) return
-    if (!Option.get('use_breakline')) {
-        input.style.height = ''
-        return
-    }
-    if (!(input instanceof HTMLTextAreaElement)) {
-        input.style.height = ''
-        return
-    }
-    const computed = getComputedStyle(input)
-    const lineHeight = Number.parseFloat(computed.lineHeight)
-    const fontSize = Number.parseFloat(computed.fontSize)
-    const baseLineHeight = Number.isFinite(lineHeight) ? lineHeight : fontSize
-    const paddingTop = Number.parseFloat(computed.paddingTop) || 0
-    const paddingBottom = Number.parseFloat(computed.paddingBottom) || 0
-    const borderTop = Number.parseFloat(computed.borderTopWidth) || 0
-    const borderBottom = Number.parseFloat(computed.borderBottomWidth) || 0
-    let minHeight = (Number.isFinite(baseLineHeight) ? baseLineHeight : 0) + paddingTop + paddingBottom + borderTop + borderBottom
-    if (minHeight <= 0) {
-        const fallback = input.offsetHeight || Number.parseFloat(computed.height) || fontSize
-        if (fallback && Number.isFinite(fallback)) {
-            minHeight = fallback
-        }
-    }
-    if (!input.dataset.baseHeight) {
-        input.dataset.baseHeight = String(minHeight)
-    }
-
-    const oldTransition = input.style.transition
-    input.style.transition = 'none'
-    const oldOverflow = input.style.overflow
-
-    const baseHeight = Number.parseFloat(input.dataset.baseHeight) || minHeight
-    // Fast-path: if content is empty, reset directly to baseHeight without measuring
-    if (input.value === '') {
-        input.style.height = baseHeight + 'px'
-    } else {
-        // Set overflow:hidden so scrollHeight correctly reflects content height
-        input.style.overflow = 'hidden'
-        input.style.height = '0px'
-        const targetHeight = Math.max(input.scrollHeight - TEXTAREA_SCROLL_HEIGHT_COMPACT_OFFSET, baseHeight)
-        input.style.height = targetHeight + 'px'
-        input.style.overflow = oldOverflow
-    }
-
-    input.getBoundingClientRect()
-    input.style.transition = oldTransition
-}
 function jumpSearchMsg() {
     closeSearch()
     setTimeout(() => {
@@ -1304,6 +1232,12 @@ function mainKey(event: KeyboardEvent) {
 
     if(tags.value.onAtFind) return
     if (event.key !== 'Enter') return
+    if (event.isComposing || event.keyCode === 229 || tags.value.sendTag === 'PASS') return
+    if (!Option.get('use_breakline')) {
+        event.preventDefault()
+        sendMsg()
+        return
+    }
     let canSend = false
     switch (settingsStore.sysConfig.send_key) {
         case 'none':
@@ -1331,17 +1265,18 @@ function mainKey(event: KeyboardEvent) {
             break
     }
 
-    if(canSend && tags.value.sendTag != 'PASS') {
+    if(canSend) {
         tags.value.sendTag = 'READY'
     }
 
-    if (tags.value.sendTag == 'READY' && msg.value !== '') {
+    if (tags.value.sendTag == 'READY') {
         event.preventDefault()
         sendMsg()
     } else {
         if(event.key === 'Enter' &&
             (event.ctrlKey || event.metaKey || event.altKey)) {
-            msg.value += '\n'
+            event.preventDefault()
+            document.execCommand('insertText', false, '\n')
         }
     }
 
@@ -1464,13 +1399,6 @@ function mainKeyUp(event: KeyboardEvent) {
     }
 }
 
-function mainSubmit(event: Event) {
-    event.preventDefault()
-    if (msg.value != '') {
-        sendMsg()
-    }
-}
-
 function choiceAt(id: number | undefined) {
     if (id != undefined) {
         msg.value = msg.value.substring(0, msg.value.lastIndexOf('@'))
@@ -1511,51 +1439,18 @@ function moveAtSelection(direction: number) {
     scrollAtListToSelected()
 }
 
-function selectSQIn() {
-    const input = (document.getElementById( 'main-input') as HTMLTextAreaElement | HTMLInputElement | null) ??
-        (document.getElementById( 'main-input-ex') as HTMLTextAreaElement | HTMLInputElement | null)
-    if (
-        input !== null &&
-        input.selectionStart === input.selectionEnd
-    ) {
-        let cursurPosition = -1
-        if (typeof input.selectionStart === 'number') {
-            cursurPosition = input.selectionStart
-        }
-        const getSQCode = SendUtil.getSQList(msg.value)
-        if (getSQCode != null) {
-            getSQCode.forEach((item) => {
-                const start = msg.value.indexOf(item)
-                const end = start + item.length
-                if (
-                    start !== -1 &&
-                    cursurPosition > start &&
-                    cursurPosition < end
-                ) {
-                    nextTick(() => {
-                        input.selectionStart = start
-                        input.selectionEnd = end
-                    })
-                }
-            })
-        }
-    }
-}
-
 function showMsgMeun(event: MenuEventData, data: any) {
+    if (multipleSelectList.value.length > 0) return
+    initMenuDisplay()
     selectedMsg.value = data
     tags.value.menuDisplay.menuSelectedMsgId = data.message_id
 
     if (Option.get('log_level') === 'debug') {
         new Logger().debug('右击消息：' + data)
     }
-    if (multipleSelectList.value.length > 0) {
-        return
-    }
-
     const menu = document.getElementById('msgMenu')
     const select = event.target as HTMLElement
-    let selectUserType = 'member'
+    let selectUserType = data.sender.role ?? ''
     if (
         chatStore.chatInfo.show.type == 'group' &&
         chatStore.chatInfo.info.group_members
@@ -1570,7 +1465,7 @@ function showMsgMeun(event: MenuEventData, data: any) {
     }
 
     if (menu !== null && data !== null) {
-        if (get('close_respond') == true) {
+        if (!canReact.value || data.fake_msg) {
             tags.value.menuDisplay.showRespond = false
         }
         if (
@@ -1589,8 +1484,8 @@ function showMsgMeun(event: MenuEventData, data: any) {
             if (
                 chatStore.chatInfo.show.type != 'group' ||
                 data.sender.user_id === authStore.loginInfo.uin ||
-                chatStore.chatInfo.info.me_info.role === 'member' ||
-                selectUserType == 'owner' ||
+                !['admin', 'owner'].includes(chatStore.chatInfo.info.me_info.role) ||
+                !['admin', 'member'].includes(selectUserType) ||
                 (selectUserType == 'admin' && chatStore.chatInfo.info.me_info.role != 'owner')
             ) {
                 tags.value.menuDisplay.remove = false
@@ -1598,8 +1493,8 @@ function showMsgMeun(event: MenuEventData, data: any) {
             if (data.sender.user_id === authStore.loginInfo.uin) {
                 tags.value.menuDisplay.at = false
             }
-            if(chatStore.chatInfo.show.type == 'group' &&
-            chatStore.chatInfo.info.me_info.role != 'member') {
+            const role = chatStore.chatInfo.info.me_info.role
+            if (chatStore.chatInfo.show.type === 'group' && (role === 'owner' || (role === 'admin' && selectUserType === 'member'))) {
                 tags.value.menuDisplay.config = true
             }
         } else {
@@ -1628,31 +1523,8 @@ function showMsgMeun(event: MenuEventData, data: any) {
             }
             const selection = document.getSelection()
             const textBody = selection?.anchorNode?.parentElement
-            let textMsg = null as HTMLElement | null
-            let msgParent = textBody
-            if (msgParent) {
-                while (msgParent.className != 'chat') {
-                    if (
-                        msgParent.className.startsWith('message') &&
-                        msgParent.className.indexOf('-') < 0
-                    ) {
-                        textMsg = msgParent
-                        break
-                    }
-                    msgParent =
-                        msgParent.parentElement as HTMLDivElement
-                    if (!msgParent) {
-                        break
-                    }
-                }
-            }
-            if (
-                textBody &&
-                textBody.className.indexOf('msg-text') > -1 &&
-                selection.focusNode == selection.anchorNode &&
-                textMsg &&
-                textMsg.id == data.message_id
-            ) {
+            if (selection && textBody?.closest('.msg-text') &&
+                textBody.closest('.message')?.id === 'chat-' + data.message_id) {
                 selectCache.value = selection.toString()
                 if (selectCache.value.length > 0) {
                     tags.value.menuDisplay.copySelect = true
@@ -1660,7 +1532,7 @@ function showMsgMeun(event: MenuEventData, data: any) {
             }
             const nList = ['xml', 'json']
             data.message.forEach((item: any) => {
-                if (nList.indexOf(item.type as string) > 0) {
+                if (nList.includes(item.type)) {
                     tags.value.menuDisplay.forward = false
                     tags.value.menuDisplay.add = false
                 }
@@ -1673,30 +1545,39 @@ function showMsgMeun(event: MenuEventData, data: any) {
                     tags.value.menuDisplay.copyImg = true
             }
         }
-        const pointX = event.x
-        const pointY = event.y
-        menu.style.marginLeft = pointX + 'px'
-        menu.style.marginTop = pointY + 'px'
-        let menuWidth = menu.clientWidth
-        if (tags.value.menuDisplay.showRespond) {
-            const item = menu.children[0] as HTMLDivElement
-            menuWidth = item.clientWidth
-        }
-        const maxWidth = window.innerWidth
-        if (pointX + menuWidth > maxWidth + 27) {
-            menu.style.marginLeft = maxWidth + 7 - menuWidth + 'px'
-        }
         tags.value.showMsgMenu = true
-        setTimeout(() => {
-            const menuHeight = menu.clientHeight
-            const bodyHeight = document.body.clientHeight
-            if (pointY + menuHeight > bodyHeight - 20) {
-                menu.classList.add('topOut')
-                menu.style.marginTop =
-                    bodyHeight - menuHeight - 10 + 'px'
-            }
-        }, 100)
+        menuPoint = { x: event.x, y: event.y }
+        nextTick(() => {
+            positionMenu()
+            menu.focus({ preventScroll: true })
+        })
     }
+}
+
+let menuPoint = { x: 0, y: 0 }
+function positionMenu() {
+    const stack = menuStack.value
+    if (!stack) return
+    const available = window.innerWidth - 16
+    const open = tags.value.menuDisplay.respond
+    const width = Math.min(232, open ? Math.floor((available - 8) * 0.52) : available)
+    const side = open ? Math.min(252, available - width - 8) + 8 : 0
+    const onLeft = menuPoint.x > window.innerWidth / 2
+    stack.classList.toggle('palette-left', onLeft)
+    stack.style.width = width + 'px'
+    stack.style.setProperty('--palette-width', Math.max(0, side - 8) + 'px')
+    const minX = 8 + (onLeft ? side : 0)
+    const maxX = window.innerWidth - 8 - width - (onLeft ? 0 : side)
+    stack.style.left = Math.max(minX, Math.min(menuPoint.x, maxX)) + 'px'
+    const quick = stack.querySelector<HTMLElement>('.reaction-card')
+    const top = Math.max(8, Math.min(menuPoint.y - (quick ? quick.offsetHeight + 6 : 0), window.innerHeight - stack.offsetHeight - 8))
+    stack.style.top = top + 'px'
+    stack.style.setProperty('--palette-height', window.innerHeight - top - 8 + 'px')
+}
+
+function expandReactions() {
+    tags.value.menuDisplay.respond = !tags.value.menuDisplay.respond
+    nextTick(positionMenu)
 }
 
 function initMenuDisplay() {
@@ -1732,21 +1613,13 @@ function menuReplyMsg(closeMenu = true) {
 }
 
 function replyMsg(msgData: any) {
-    const msgId = msgData.message_id
-    selectedMsg.value = msgData
-    addSpecialMsg({
-        msgObj: { type: 'reply', id: String(msgId) },
-        addText: false,
-        addTop: true,
-    })
+    replyTarget.value = msgData
     tags.value.isReply = true
     toMainInput()
 }
 
 function cancelReply() {
-    sendCache.value = sendCache.value.filter((item) => {
-        return item.type !== 'reply'
-    })
+    replyTarget.value = null
     tags.value.isReply = false
 }
 
@@ -1986,32 +1859,53 @@ function forwardMsg(data: UserFriendElem & UserGroupElem) {
     })
 }
 
-function sendRespond(num: number) {
-    const msgData = selectedMsg.value
-    if (msgData !== null) {
-        const msgId = msgData.message_id
-        Connector.send(
-            authStore.jsonMap.send_respond.name,
-            {
-                group_id: chat.show.id,
-                message_id: msgId,
-                emoji_id: String(num),
-                code: String(num),
-            },
-            'SendRespondBack_' + msgId + '_' + num,
-        )
-    }
+async function sendRespond(num: number, message: Record<string, any> | null) {
+    const action = authStore.jsonMap.send_respond?.name
+    if (!message || !canReact.value || message.fake_msg) return
+    const { id, type } = chat.show
+    const account = authStore.loginInfo.uin
+    const key = JSON.stringify([account, type, id, message.message_id, num])
+    if (reactionsInFlight.has(key)) return
+    reactionsInFlight.add(key)
+    const matches = (item: any) => Number(item.emoji_id) === num
+    const previous = message.emoji_like?.find(matches)
+    const add = !previous?.is_clicked
+    const previousCount = Number(previous?.count ?? 0)
     closeMsgMenu()
+    try {
+        const result = await Connector.callRawApi(action, action === 'set_group_reaction'
+            ? { group_id: id, message_id: message.message_id, code: String(num), is_add: add }
+            : { message_id: message.message_id, emoji_id: String(num), set: add })
+        const error = getOneBotResponseError(result)
+        if (error) throw new Error(error)
+        if (String(account) !== String(authStore.loginInfo.uin)) return
+        const current = chat.show.id === id && chat.show.type === type
+            ? chatStore.messageList.find(item => String(item.message_id) === String(message.message_id)) ?? message : message
+        const likes = current.emoji_like ?? []
+        const latest = likes.find(matches)
+        const count = latest === previous ? previousCount + (add ? 1 : -1) : Number(latest?.count ?? 0)
+        const updated = { ...latest, emoji_id: num, count, is_clicked: add }
+        current.emoji_like = latest ? likes.map((item: any) => matches(item) ? updated : item).filter((item: any) => item.count > 0)
+            : count > 0 ? [...likes, updated] : likes
+        void cacheRecentMessages(recentChatKey(account, type, id), [current])
+        if (add && settingsStore.sysConfig.record_recent_emoji !== 'none') {
+            const limit = settingsStore.sysConfig.record_recent_emoji === '500times' ? 500 : 100
+            reactionHistory.value[account] = [num, ...(reactionHistory.value[account] ?? [])].slice(0, limit)
+        }
+    } catch (error) {
+        new PopInfo().add(PopType.ERR, $t('表态失败') + '：' + (error as Error).message)
+    } finally {
+        reactionsInFlight.delete(key)
+    }
 }
 
 function copyMsg() {
     const msgData = selectedMsg.value
     if (msgData !== null) {
-        if (!msgData.raw_message) {
-            msgData.raw_message = getMsgRawTxt(msgData)
-        }
         const popInfo = new PopInfo()
-        app.config.globalProperties.$copyText(msgData.raw_message).then(
+        const text = msgData.message.map((segment: MsgItemElem) => segment.type === 'text'
+            ? segment.text : getMsgRawTxt({ ...msgData, message: [segment] })).join('')
+        app.config.globalProperties.$copyText(text).then(
             () => {
                 popInfo.add(PopType.INFO, $t('复制成功'), true)
             },
@@ -2082,8 +1976,7 @@ async function revokeMsg() {
         new PopInfo().add(PopType.ERR, $t('获取选中消息失败'))
         return
     }
-    const msgId = msgData.message_id
-    await Connector.callApi('delete_msg', { message_id: msgId })
+    await recallMessage(msgData)
 }
 
 async function reeditMsg() {
@@ -2093,56 +1986,22 @@ async function reeditMsg() {
         new PopInfo().add(PopType.ERR, $t('获取选中消息失败'))
         return
     }
-    const msgId = msgData.message_id
-    await Connector.callApi('delete_msg', { message_id: msgId })
-    reedit(msgData)
+    const version = draftVersion
+    if (await recallMessage(msgData) && version === draftVersion) reedit(msgData)
 }
 
 function removeUser() {
-    const msgData = selectedMsg.value
-    if (msgData !== null) {
-        const popInfo = {
-            title: $t('提醒'),
-            html: `<span>${$t('真的要将 {user} 移出群聊吗', { user: msgData.sender.nickname })}</span>`,
-            button: [
-                {
-                    text: $t('确定'),
-                    fun: () => {
-                        if (msgData) {
-                            Connector.send(
-                                'set_group_kick',
-                                {
-                                    group_id:
-                                                    chatStore.chatInfo.show
-                                                        .id,
-                                    user_id: msgData.sender.user_id,
-                                },
-                                'setGroupKick',
-                            )
-                            closeMsgMenu()
-                            uiStore.popBoxList.shift()
-                        }
-                    },
-                },
-                {
-                    text: $t('取消'),
-                    master: true,
-                    fun: () => {
-                        uiStore.popBoxList.shift()
-                    },
-                },
-            ],
-        }
-        uiStore.popBoxList.push(popInfo)
-    }
+    const userId = selectedMsg.value?.sender.user_id
+    if (!userId) return
+    if (!tags.value.openChatInfo) openChatInfoPan()
+    closeMsgMenu()
+    nextTick(() => infoPanel.value?.confirmRemovalById(userId))
 }
 
 function closeMsgMenu() {
     tags.value.showMsgMenu = false
     tags.value.menuDisplay.menuSelectedMsgId = null
-    setTimeout(() => {
-        initMenuDisplay()
-    }, 300)
+    initMenuDisplay()
 }
 
 function openChatInfoPan() {
@@ -2162,7 +2021,7 @@ function openChatInfoPan() {
             chat.show.type === 'user' &&
             chat.info.user_info.uin !== chat.show.id
         ) {
-            const userInfo = authStore.jsonMap.friend_info.name
+            const userInfo = authStore.jsonMap.friend_info?.name
             if(userInfo != undefined) {
                 Connector.send(
                     userInfo,
@@ -2171,7 +2030,7 @@ function openChatInfoPan() {
                 )
             }
         }
-        const noticeName = authStore.jsonMap.group_notices.name
+        const noticeName = authStore.jsonMap.group_notices?.name
         if (
             chat.show.type === 'group' &&
             (chat.info.group_notices === undefined ||
@@ -2197,29 +2056,37 @@ function openChatInfoPan() {
     }
 }
 
-function deleteImg(index: number) {
-    imgCache.value.delete(index)
-    msg.value = msg.value.replace(
-        '[SQ:' + index + ']',
-        '',
-    )
-    msg.value = msg.value.replace(
-        '[SQ:' + index,
-        '',
-    )
-}
-
 async function editImg(key: number) {
     const img = imgCache.value.get(key)
     if (!img) return
     if (!viewerRef?.value) return
+    const version = draftVersion
     const dataurl = await viewerRef.value.edit(img)
-    imgCache.value.set(key, dataurl)
+    if (version === draftVersion && dataurl) imgCache.value.set(key, dataurl)
+}
+
+function botCommand(text: string, enter: boolean, reply: boolean, message: any) {
+    if (composerDisabled.value) return
+    const mention = message.group_id && message.sender?.user_id && !reply
+        ? { type: 'at', qq: String(message.sender.user_id) } : undefined
+    if (enter) {
+        const segments: MsgItemElem[] = [{ type: 'text', text }]
+        if (mention) segments.unshift(mention)
+        if (reply) segments.unshift({ type: 'reply', id: message.message_id })
+        const address = chat.show.temp ? chat.show.id + '/' + chat.show.temp : chat.show.id
+        sendMsgRaw(address, chat.show.type, segments, true)
+        scrollBottom()
+        return
+    }
+    const selection = mainInput.value?.rememberSelection()
+    const start = selection?.start ?? msg.value.length
+    const command = mention ? '[SQ:' + addSpecialMsg({ msgObj: mention, addText: false }) + '] ' + text : text
+    msg.value = msg.value.slice(0, start) + command + msg.value.slice(selection?.end ?? start)
+    if (reply) replyMsg(message)
+    nextTick(() => mainInput.value?.placeCaret(start + command.length))
 }
 
 function addSpecialMsg(data: SQCodeElem) {
-    const input = (document.getElementById( 'main-input') as HTMLTextAreaElement | HTMLInputElement) ??
-        (document.getElementById( 'main-input-ex') as HTMLTextAreaElement | HTMLInputElement)
     if (data !== undefined) {
         const index = sendCache.value.length
         sendCache.value.push(data.msgObj)
@@ -2230,39 +2097,22 @@ function addSpecialMsg(data: SQCodeElem) {
         if (data.addTop === true) {
             msg.value = sqCode + msg.value
         } else {
-            const selectionStart = input?.selectionStart
-            const selectionEnd = input?.selectionEnd ?? selectionStart
-            if(selectionStart != null) {
-                const first = msg.value.substring(0, selectionStart)
-                const last = msg.value.substring(selectionEnd!, msg.value.length)
-                msg.value = first + sqCode + last
-                nextTick(()=>{
-                    input.selectionStart = selectionStart + sqCode.length
-                    input.selectionEnd = selectionStart + sqCode.length
-                })
-            } else {
-                msg.value += sqCode
-            }
+            const selection = mainInput.value?.rememberSelection()
+            const start = Math.min(selection?.start ?? msg.value.length, msg.value.length)
+            msg.value = msg.value.slice(0, start) + sqCode + msg.value.slice(selection?.end ?? start)
+            nextTick(() => mainInput.value?.placeCaret(start + sqCode.length))
         }
         return index
     }
     return -1
 }
 
-function addImg(event: ClipboardEvent) {
-    if (!(event.clipboardData && event.clipboardData.items)) {
-        return
-    }
-    for (
-        let i = 0, len = event.clipboardData.items.length;
-        i < len;
-        i++
-    ) {
-        const item = event.clipboardData.items[i]
-        if (item.kind === 'file') {
-            setImg(item.getAsFile())
-            event.preventDefault()
-        }
+async function pasteFiles(files: File[]) {
+    const version = draftVersion
+    for (const file of files) {
+        if (version !== draftVersion) break
+        if (file.type.startsWith('image/')) await setImg(file)
+        else queueFile(file)
     }
 }
 
@@ -2276,9 +2126,8 @@ function runSelectImg() {
 function selectImg(event: Event) {
     tags.value.showMoreDetail = false
     const sender = event.target as HTMLInputElement
-    if (sender && sender.files) {
-        setImg(sender.files[0])
-    }
+    void pasteFiles(Array.from(sender.files ?? []))
+    sender.value = ''
 }
 
 function runSelectFile() {
@@ -2291,45 +2140,36 @@ function runSelectFile() {
 function selectFile(event: Event) {
     tags.value.showMoreDetail = false
     const sender = event.target as HTMLInputElement
-    if (sender.files != null) {
-        const file = sender.files[0]
-        const fileName = file.name
-        const size = file.size
-        if (size > 1073741824) {
-            const popInfo = {
-                title: $t('提醒'),
-                html: `<span>${$t('文件大于 1GB。发送速度可能会非常缓慢；确认要发送吗？')}</span>`,
-                button: [
-                    {
-                        text: $t('发送'),
-                        fun: () => {
-                            uiStore.popBoxList.shift()
-                            sendFile(file, fileName)
-                        },
-                    },
-                    {
-                        text: $t('取消'),
-                        master: true,
-                        fun: () => {
-                            uiStore.popBoxList.shift()
-                        },
-                    },
-                ],
-            }
-            uiStore.popBoxList.push(popInfo)
-        } else {
-            sendFile(file, fileName)
-        }
-        sender.value = ''
-    }
+    for (const file of Array.from(sender.files ?? [])) queueFile(file)
+    sender.value = ''
 }
 
-function sendFile(file: File, fileName: string | null) {
-    const displayName = fileName ?? file.name ?? $t('未知文件')
+function queueFile(file: File) {
+    if (composerDisabled.value) return
     const target = {
         id: chatStore.chatInfo.show.id,
         type: chatStore.chatInfo.show.type,
+        address: chat.show.temp ? chat.show.id + '/' + chat.show.temp : String(chat.show.id),
     }
+    if (file.size <= 1073741824) {
+        sendFile(file, target)
+        return
+    }
+    uiStore.popBoxList.push({
+        title: $t('发送文件'),
+        html: '<span>' + $t('文件大于 1GB。发送速度可能会非常缓慢；确认要发送吗？') + '</span>',
+        button: [
+            { text: $t('发送'), fun: () => {
+                uiStore.popBoxList.shift()
+                sendFile(file, target)
+            } },
+            { text: $t('取消'), master: true, fun: () => uiStore.popBoxList.shift() },
+        ],
+    })
+}
+
+function sendFile(file: File, target: { id: number, type: string, address: string }) {
+    const displayName = file.name || $t('未知文件')
     const controller = new AbortController()
     const streamMap = authStore.jsonMap.file_upload_stream
     const inlineFileLimit = 8 * 1024 * 1024
@@ -2381,6 +2221,9 @@ function sendFile(file: File, fileName: string | null) {
             const responseError = getOneBotResponseError(response)
             if (responseError) throw new Error(responseError)
             completeUploadTask(taskId)
+            if (chatStore.chatInfo.show.type === target.type && chatStore.chatInfo.show.id === target.id) {
+                loadHistoryMessage(target.id, target.type)
+            }
             return
         }
 
@@ -2392,28 +2235,12 @@ function sendFile(file: File, fileName: string | null) {
         if (controller.signal.aborted) {
             throw new DOMException('Upload cancelled', 'AbortError')
         }
-        if (
-            String(chatStore.chatInfo.show.id) !== String(target.id) ||
-            chatStore.chatInfo.show.type !== target.type
-        ) {
-            throw new Error($t('会话已切换，请重新发送文件'))
-        }
         if (!beginUploadFinalization(taskId)) {
             throw new DOMException('Upload cancelled', 'AbortError')
         }
         onProgress(file.size, file.size)
-        sendCache.value = []
-        imgCache.value.clear()
-        msg.value = ''
-        addSpecialMsg({
-            addText: true,
-            msgObj: {
-                type: 'file',
-                file: 'base64://' + base64data,
-                name: displayName,
-            },
-        })
-        sendMsg('sendFileBack_' + taskId)
+        const payload = SendUtil.parseMsg('[SQ:0]', [{ type: 'file', file: 'base64://' + base64data, name: displayName }], [])
+        sendMsgRaw(target.address, target.type, payload, false, 'sendFileBack_' + taskId)
     }
 
     taskId = addUploadTask({
@@ -2431,43 +2258,25 @@ function sendFile(file: File, fileName: string | null) {
     })
 }
 
-async function setImg(file: File | null) {
-    const popInfo = new PopInfo()
-    if (!file) return
-    if (!file.type.includes('image/')) return
-    if (file.size === 0) return
-
-    if (file.size > 3145728) {
-        const options = { maxSizeMB: 3, useWebWorker: true }
-        try {
-            popInfo.add(PopType.INFO, $t('正在压缩图片 ……'))
-            const compressedFile = await imageCompression(file, options)
-            new Logger().add(
-                LogType.INFO,
-                '图片压缩成功，原大小：' +
-                    file.size / 1024 / 1024 +
-                    ' MB，压缩后大小：' +
-                    compressedFile.size / 1024 / 1024 +
-                    ' MB',
-            )
-            setImg(compressedFile)
-        } catch (error) {
-            new Logger().error(error as Error, '图片压缩失败')
-            popInfo.add(PopType.INFO, $t('压缩图片失败'))
+async function setImg(file: File) {
+    if (!file.size) return
+    const version = draftVersion
+    pendingImages.value++
+    try {
+        if (file.size > 3 * 1024 * 1024 && file.type !== 'image/gif') {
+            file = await imageCompression(file, { maxSizeMB: 3, useWebWorker: true })
         }
-        return
+        const url = await fileToDataURL(file)
+        if (version !== draftVersion) return
+        const index = addSpecialMsg({ addText: true, msgObj: { type: 'image', file: 'base64://' + url.split(',')[1] } })
+        imgCache.value.set(index, url)
+        await nextTick()
+    } catch (error) {
+        new Logger().error(error as Error, '读取图片失败')
+        new PopInfo().add(PopType.ERR, $t('读取图片失败'))
+    } finally {
+        if (version === draftVersion) pendingImages.value--
     }
-
-    const id = sendCache.value.length
-    const data = {
-        type: 'text',
-        text: `[${$t('图片')}]`,
-    }
-    addSpecialMsg({
-        addText: true,
-        msgObj: data,
-    })
-    imgCache.value.set(id, await fileToDataURL(file))
 }
 
 async function fileToDataURL(file: File): Promise<string> {
@@ -2485,17 +2294,11 @@ async function fileToDataURL(file: File): Promise<string> {
 }
 
 function toMainInput() {
-    const input = (document.getElementById( 'main-input') as HTMLTextAreaElement | HTMLInputElement) ??
-        (document.getElementById( 'main-input-ex') as HTMLTextAreaElement | HTMLInputElement)
-    if (input !== null) {
-        input.focus()
-    }
+    mainInput.value?.focus()
 }
 
 function sendMsg(echo = 'sendMsgBack') {
-    if (details.value[3].open) {
-        return
-    }
+    if (composerDisabled.value || pendingImages.value || !msg.value.trim() || details.value[3].open) return
     details.value.forEach((item) => {
         item.open = false
     })
@@ -2511,7 +2314,7 @@ function sendMsg(echo = 'sendMsgBack') {
     }
     const parsedMsg = SendUtil.parseMsg(
         msg.value,
-        sendCache.value,
+        tags.value.isReply && replyTarget.value ? [...sendCache.value, { type: 'reply', id: replyTarget.value.message_id }] : sendCache.value,
         [],
     )
     if (chat.show.temp) {
@@ -2531,6 +2334,7 @@ function sendMsg(echo = 'sendMsgBack') {
             echo,
         )
     }
+    draftVersion++
     tags.value.checkNewLineFlag = true
     msg.value = ''
     sendCache.value = []
@@ -2592,16 +2396,8 @@ function updateList(newLength: number, oldLength: number) {
         !uiStore.nowGetHistory &&
         !tags.value.showBottomButton
     ) {
-        chatStore.messageList = []
-        const info = {
-            type: chat.show.type,
-            id: chat.show.id,
-            name: chat.show.name,
-            avatar: chat.show.avatar,
-            jump: chat.show.jump,
-        } as BaseChatInfoElem
-        loadHistoryFirst(info)
-        uiStore.nowGetHistory = true
+        chatStore.messageList.splice(0, list.length - 200)
+        uiStore.canLoadHistory = true
     }
 
     const pan = document.getElementById('msgPan')
@@ -2726,11 +2522,7 @@ function copyMsgs() {
 
 async function recallMsgs() {
     const msgList = list.filter((item: any) => multipleSelectList.value.includes(item.message_id))
-    const tasks: Promise<true | undefined>[] = []
-    for (const msgItem of msgList) {
-        const msgId = msgItem.message_id
-        tasks.push(Connector.callApi('delete_msg', { message_id: msgId }))
-    }
+    const tasks = msgList.map(item => recallMessage(item))
     multipleSelectList.value = []
     await Promise.all(tasks)
 }
@@ -2753,35 +2545,13 @@ function showJin() {
     tags.value.showMoreDetail = !tags.value.showMoreDetail
 }
 
-async function handleInput(event: Event) {
-    const input = event.target as HTMLInputElement
-    scheduleResizeMainInput(input)
-
-    const diff = getDifferencesWithRanges(msg.value, oldMsg.value)
-    let { end, str } = { end: 0, str: '' }
-    if(diff.length > 0) {
-        ({ end, str } = diff[0])
-    }
-
-    if(str.indexOf(']') >= 0) {
-        const sqIndex = oldMsg.value.substring(0, end).lastIndexOf('[SQ:')
-        if(sqIndex >= 0 && sqIndex < end) {
-            const msgHas = oldMsg.value.substring(sqIndex)
-            const sq = oldMsg.value.slice(sqIndex, msgHas.indexOf(']') + sqIndex + 1)
-            const numStr = sq.replace('[SQ:', '').replace(']', '')
-            const num = Number(numStr)
-            if(!isNaN(num) && imgCache.value.has(num)) {
-                deleteImg(num)
-            }
-        }
-    }
-
+function handleInput() {
     if (details.value[3].open) {
         if (searchDebounceTimer.value) {
             clearTimeout(searchDebounceTimer.value)
             searchDebounceTimer.value = null
         }
-        const value = input.value
+        const value = msg.value
         if (value.length == 0) {
             searchRequestId.value++
             tags.value.search.list = reactive(list)
@@ -2929,8 +2699,13 @@ function getTargetWin(): HTMLDivElement | undefined {
     }
 }
 
+function onChatSwipe() {
+    if (window.matchMedia('(max-width: 700px)').matches) exitWin()
+}
 function exitWin() {
-    if(tags.value.openChatInfo) {
+    if (tags.value.showMsgMenu) {
+        closeMsgMenu()
+    } else if(tags.value.openChatInfo) {
         openChatInfoPan()
     } else if(mergePan.value?.isMergeOpen()) {
         mergePan.value?.closeMergeMsg()
@@ -2950,6 +2725,39 @@ function exitWin() {
 </script>
 
 <style scoped>
+    .chat-composer {
+        display: flex;
+        align-items: flex-end;
+        gap: 6px;
+        margin: 8px clamp(10px, 2vw, 20px) 14px;
+        padding: 6px;
+        border-radius: 16px;
+        background: var(--composer-background, var(--color-card-1));
+        box-shadow: inset 0 0 0 1px var(--color-shader);
+    }
+    .chat-composer:focus-within {
+        box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-main) 65%, transparent);
+    }
+    .chat-composer form { flex: 1; min-width: 0; }
+    .chat-composer button {
+        display: grid;
+        place-items: center;
+        width: 32px;
+        height: 32px;
+        flex: none;
+        border: 0;
+        border-radius: 10px;
+        padding: 0;
+        font-size: 15px;
+        cursor: pointer;
+    }
+    .composer-tool, .composer-send:disabled { color: var(--color-font-2); background: transparent; }
+    .composer-tool:hover { background: var(--color-card-2); }
+    .composer-send { color: var(--color-font-r); background: var(--color-main); }
+    .chat-composer .composer-send:disabled { cursor: default; }
+    .composer-search { align-self: center; margin: 0 8px; color: var(--color-font-2); }
+    .chat-composer button:focus-visible { outline: 2px solid var(--color-main); outline-offset: 1px; }
+    .msglist-enter-from.me { opacity: 1; transform: none; }
     /* 消息动画 */
     .msglist-move {
         transition: all 0.3s;
