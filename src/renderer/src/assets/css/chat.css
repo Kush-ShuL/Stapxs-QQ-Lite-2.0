@@ -1237,6 +1237,39 @@ input {
     grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
+.face-pan .system-face-bar.local-emoji-panel {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+}
+
+.local-emoji-state {
+    flex: 1;
+    display: grid;
+    place-items: center;
+    color: var(--color-font-2);
+    font-size: 0.875rem;
+}
+
+.local-emoji-panel button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    padding: 6px 8px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
+.local-emoji-panel button:hover,
+.local-emoji-panel button:focus-visible {
+    background: var(--color-card-2);
+}
+
 .face > div {
     background: var(--color-card-2);
     border-radius: 100%;

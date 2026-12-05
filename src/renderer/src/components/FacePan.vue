@@ -110,7 +110,7 @@
                 </div>
             </div>
             <div v-if="backend.isDesktop()" icon="fa-solid fa-folder-open">
-                <div class="system-face-bar custom-face-bar">
+                <div class="system-face-bar custom-face-bar local-emoji-panel">
                     <template v-if="recentLocalFacesList.length > 0">
                         <div class="title">
                             <span>{{ $t('最近使用') }}</span>
@@ -128,37 +128,33 @@
                     </template>
                     <div class="title">
                         <span>{{ $t('本地表情') }}</span>
-                        <font-awesome-icon
-                            :icon="['fas', 'fa-folder-plus']"
-                            :title="$t('选择文件夹')"
-                            @click="selectLocalEmojiFolder" />
-                        <font-awesome-icon
-                            v-if="settingsStore.sysConfig.local_emoji_folder"
-                            :icon="['fas', 'fa-rotate-right']"
-                            :title="$t('重新加载')"
-                            @click="reloadLocalEmojis" />
-                    </div>
-                    <div class="face">
-                        <div v-if="!settingsStore.sysConfig.local_emoji_folder"
-                            class="ss-card">
-                            <font-awesome-icon :icon="['fas', 'folder-open']" />
-                            <span>{{ $t('选择文件夹') }}</span>
-                        </div>
-                        <div v-else-if="settingsStore.sysConfig.local_emoji_folder && localEmojis.length <= 0"
-                            class="ss-card">
-                            <font-awesome-icon :icon="['fas', 'face-dizzy']" />
-                            <span>{{ $t('暂无图片') }}</span>
-                        </div>
-                        <template v-else-if="settingsStore.sysConfig.local_emoji_folder && localEmojis.length > 0">
-                            <span v-for="(emoji, index) in localEmojis" :key="index">
-                                <img
-                                    v-tooltip="customFaceTooltip(emoji.url)"
-                                    loading="lazy"
-                                    :src="emoji.url"
-                                    :alt="'[' + $t('动画表情') + ']'"
-                                    @click="addLocalEmoji(emoji)">
-                            </span>
+                        <template v-if="settingsStore.sysConfig.local_emoji_folder">
+                            <button type="button" :title="$t('选择文件夹')" :aria-label="$t('选择文件夹')" @click="selectLocalEmojiFolder">
+                                <font-awesome-icon :icon="['fas', 'fa-folder-plus']" />
+                            </button>
+                            <button type="button" :title="$t('重新加载')" :aria-label="$t('重新加载')" @click="reloadLocalEmojis">
+                                <font-awesome-icon :icon="['fas', 'fa-rotate-right']" />
+                            </button>
                         </template>
+                    </div>
+                    <div v-if="!settingsStore.sysConfig.local_emoji_folder" class="local-emoji-state">
+                        <button type="button" @click="selectLocalEmojiFolder">
+                            <font-awesome-icon :icon="['fas', 'folder-open']" />
+                            {{ $t('选择文件夹') }}
+                        </button>
+                    </div>
+                    <div v-else-if="localEmojis.length === 0" class="local-emoji-state" role="status">
+                        {{ localLoadState === 'loading' ? $t('加载中') : localLoadState === 'error' ? $t('加载失败') : $t('暂无图片') }}
+                    </div>
+                    <div v-else class="face">
+                        <span v-for="emoji in localEmojis" :key="emoji.path">
+                            <img
+                                v-tooltip="customFaceTooltip(emoji.url)"
+                                loading="lazy"
+                                :src="emoji.url"
+                                :alt="'[' + $t('动画表情') + ']'"
+                                @click="addLocalEmoji(emoji)">
+                        </span>
                     </div>
                 </div>
             </div>
@@ -172,6 +168,7 @@ import {
     SQCodeElem,
 } from '@renderer/function/elements/information'
 import { computed, ComputedRef, Ref, ShallowRef, shallowRef } from 'vue'
+import { convertFileSrc } from '@tauri-apps/api/core'
 import { Connector } from '@renderer/function/connect'
 import { backend } from '@renderer/runtime/backend'
 import Option from '@renderer/function/option'
@@ -217,6 +214,8 @@ const authStore = useAuthStore()
 
 const stickerPage = shallowRef(1)
 const localEmojis = shallowRef<LocalEmoji[]>([])
+const localLoadState = shallowRef<'loading' | 'ready' | 'error'>('ready')
+let localLoadRequest = 0
 
 const emit = defineEmits<{
     addSpecialMsg: [data: SQCodeElem],
@@ -319,6 +318,7 @@ async function selectLocalEmojiFolder() {
 
         if (folderPath) {
             // 保存文件夹路径
+            settingsStore.sysConfig.local_emoji_folder = folderPath
             Option.save('local_emoji_folder', folderPath)
             popInfo.add(PopType.INFO, $t('已设置本地表情文件夹'))
             // 重新加载本地表情
@@ -333,14 +333,12 @@ async function selectLocalEmojiFolder() {
  * 重新加载本地表情
  */
 async function reloadLocalEmojis() {
+    const request = ++localLoadRequest
+    const folderPath = settingsStore.sysConfig.local_emoji_folder
+    localEmojis.value = []
+    if (!folderPath) return
+    localLoadState.value = 'loading'
     try {
-        const folderPath = settingsStore.sysConfig.local_emoji_folder
-        if (!folderPath) {
-            localEmojis.value = []
-            return
-        }
-
-        // 调用后端读取文件夹中的图片
         const images = await backend.call(
             undefined,
             'sys:getLocalEmojis',
@@ -348,27 +346,17 @@ async function reloadLocalEmojis() {
             folderPath
         )
 
-        if (images && Array.isArray(images)) {
-            // 对于 Tauri，需要使用 convertFileSrc 转换文件路径
-            if (backend.type === 'tauri') {
-                const { convertFileSrc } = await import('@tauri-apps/api/core')
-                localEmojis.value = images.map((img: any) => ({
-                    name: img.name,
-                    path: img.path,
-                    url: convertFileSrc(img.path),
-                }))
-            } else {
-                localEmojis.value = images.map((img: any) => ({
-                    name: img.name,
-                    path: img.path,
-                    url: img.url,
-                }))
-            }
-        } else {
-            localEmojis.value = []
+        if (request !== localLoadRequest) return
+        if (!Array.isArray(images)) {
+            localLoadState.value = 'error'
+            return
         }
-    } catch (error) {
-        localEmojis.value = []
+        localEmojis.value = backend.type === 'tauri'
+            ? images.map(img => ({ ...img, url: convertFileSrc(img.path) }))
+            : images
+        localLoadState.value = 'ready'
+    } catch {
+        if (request === localLoadRequest) localLoadState.value = 'error'
     }
 }
 

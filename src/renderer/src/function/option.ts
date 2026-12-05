@@ -695,7 +695,7 @@ export function saveAll(config = {} as { [key: string]: any }) {
 
     // electron：将配置保存
     if (backend.isDesktop()) {
-        const saveConfig = config
+        const saveConfig = { ...config }
         Object.keys(config).forEach((key) => {
             const isObject = typeof config[key] == 'object'
             saveConfig[key] = isObject ? JSON.stringify(config[key]): config[key]
