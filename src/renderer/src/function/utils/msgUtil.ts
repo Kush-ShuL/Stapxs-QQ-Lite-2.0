@@ -155,6 +155,7 @@ export function parseMsgList(
     list: any,
     map: string,
     valueMap: { [key: string]: any },
+    updateMessageFormat = true,
 ): any[] {
     const uiStore = useUIStore()
     const authStore = useAuthStore()
@@ -174,10 +175,8 @@ export function parseMsgList(
         }
     }
     // 判断消息类型
-    if (typeof list[0].message == 'string') {
-        uiStore.msgType = BotMsgType.CQCode
-    } else {
-        uiStore.msgType = BotMsgType.Array
+    if (updateMessageFormat) {
+        uiStore.msgType = typeof list[0].message === 'string' ? BotMsgType.CQCode : BotMsgType.Array
     }
     for (const item of list) {
         if (typeof item.message === 'string') {

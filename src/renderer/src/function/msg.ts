@@ -1999,38 +1999,16 @@ export async function getMessageList(list: any[] | undefined) {
     return Promise.all(list.filter(item => Array.isArray(item.message)).map(msgPreprocess))
 }
 
-/**
- * 消息预处理
- * @param msg 要处理的消息
- */
-async function msgPreprocess(msg: any): Promise<any> {
-    //#region == json 合并转发 ============================
-    if (msg.message.at(0)?.type === 'json') {
+function prepareMessageSegments(msg: any) {
+    msg.message = msg.message.map((segment: MsgItemElem) => {
+        if (segment.type !== 'json') return segment
         try {
-            const data = JSON.parse(msg.message.at(0).data)
-            if (data['app'] === 'com.tencent.multimsg') {
-                msg.message = [{
-                    type: 'forward',
-                    id: data['meta']['detail']['resid'],
-                }]
-            }
-        } catch (e) {/**/ }
-    }
-    //#endregion
-
-    //#region == 合并转发解析 ==============================
-    const forward = msg.message.find((seg: MsgItemElem) => seg.type === 'forward')
-    if (forward) {
-        try {
-            const nested = forward.content?.length ? forward.content :
-                forward.id ? await Connector.callApi('forward_msg', { id: forward.id }) : []
-            forward.content = await getMessageList(nested) ?? []
-        } catch (error) {
-            forward.content = []
-            logger.error(error as Error, '合并转发解析失败')
-        }
-    }
-    //#endregion
+            const card = typeof segment.data === 'string' ? JSON.parse(segment.data) : segment.data
+            const id = card?.meta?.detail?.resid ?? card?.meta?.detail_1?.resid
+            if (card?.app === 'com.tencent.multimsg' && id) return { type: 'forward', id }
+        } catch { /* 普通 JSON 卡片交给消息组件显示 */ }
+        return segment
+    })
 
     //#region == lgr 商场表情 =============================
     // 过滤掉mface后面尾随的字符串
@@ -2038,10 +2016,55 @@ async function msgPreprocess(msg: any): Promise<any> {
     for (let id = 0; id < msg.message.length; id++) {
         const seg = msg.message[id]
         filter.push(seg)
-        if (seg.type === 'mface') id++
+        if (seg.type === 'mface' && msg.message[id + 1]?.type === 'text' && msg.message[id + 1].text === seg.summary) id++
     }
     msg.message = filter
     //#endregion
+    return msg
+}
+
+function parseForwardNodes(nodes: any): any[] {
+    if (!Array.isArray(nodes)) return []
+    const rows: any[] = []
+    for (const node of nodes) {
+        const record = node?.type === 'node' ? node.data : node
+        let body = record?.message ?? record?.content
+        if (!Array.isArray(body) && typeof body !== 'string') continue
+        if (Array.isArray(body)) {
+            body = body.length && body.every(segment => segment.type === 'node')
+                ? [{ type: 'forward', content: body }]
+                : body.map(segment => ({ ...segment }))
+        }
+        rows.push({ ...record, message: body, post_type: record.post_type ?? 'message',
+            sender: record.sender ?? { user_id: record.user_id ?? record.uin, nickname: record.nickname ?? record.name ?? '' },
+        })
+    }
+    return parseMsgList(rows, msgPath.message_list.type, msgPath.message_value, false).map(prepareMessageSegments)
+}
+
+export async function loadForwardContent(segment: MsgItemElem, messageId?: string | number): Promise<any[]> {
+    const inline = parseForwardNodes(segment.content)
+    if (inline.length) return inline
+    const id = segment.id || segment.res_id || segment.forward_id
+    if (!id && !messageId) return []
+    const params = id ? { id: String(id) } : { message_id: String(messageId) }
+    const reply = await Connector.callRawApi(msgPath.forward_msg?.name ?? 'get_forward_msg', params, 10000)
+    const error = getOneBotResponseError(reply)
+    if (error) throw new Error(error)
+    const payload = reply.data
+    return parseForwardNodes(payload?.messages ?? payload?.message ?? payload)
+}
+
+async function msgPreprocess(msg: any): Promise<any> {
+    prepareMessageSegments(msg)
+    await Promise.all(msg.message.filter((seg: MsgItemElem) => seg.type === 'forward').map(async (seg: MsgItemElem) => {
+        try {
+            const nodes = await loadForwardContent(seg, msg.message_id)
+            if (nodes.length) seg.content = nodes
+        } catch (error) {
+            logger.error(error as Error, '合并转发解析失败')
+        }
+    }))
     return msg
 }
 

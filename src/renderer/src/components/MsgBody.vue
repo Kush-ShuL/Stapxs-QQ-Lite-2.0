@@ -163,23 +163,23 @@
                                 :is-me="isMe" />
                         </template>
                         <template v-else-if="item.type == 'forward'">
-                            <div class="msg-raw-forward"
-                                @click="openMerge(item)">
+                            <div class="msg-raw-forward" role="button" tabindex="0"
+                                :aria-busy="openingForward === item"
+                                @click.stop="openMerge(item)" @keydown.enter.stop.prevent="openMerge(item)" @keydown.space.stop.prevent="openMerge(item)">
                                 <span>{{ $t('合并转发消息') }}</span>
                                 <div class="forward-msg">
-                                    <template v-if="item.content && item.content.length > 0">
+                                    <template v-if="Array.isArray(item.content) && item.content[0]?.message">
                                         <div v-for="(i, indexItem) in item.content.slice(0, 3)"
                                             :key="'raw-forward-' + indexItem">
                                             {{ i.sender?.card || i.sender?.nickname || i.nickname }}:
                                             {{ getMsgRawTxt(i) }}
                                         </div>
                                     </template>
-                                    <div v-else>
-                                        {{ $t('加载失败') }}
-                                    </div>
                                 </div>
                                 <div>
-                                    <span v-if="item.content !== undefined">
+                                    <span v-if="openingForward === item">{{ $t('加载中') }}</span>
+                                    <span v-else-if="failedForward === item">{{ $t('加载失败') }}，{{ $t('点击重试') }}</span>
+                                    <span v-else-if="item.content?.length && Array.isArray(item.content)">
                                         {{ $t('查看 {count} 条转发消息', { count: item.content.length }) }}
                                     </span>
                                     <span v-else>
@@ -307,9 +307,10 @@ import Option from '@renderer/function/option'
 import markdownit from 'markdown-it'
 
 import { MsgBodyFuns as ViewFuns } from '@renderer/function/model/msg-body'
-import { computed, toRaw, watch, nextTick, provide, inject, useTemplateRef, ref } from 'vue'
+import { computed, toRaw, watch, nextTick, provide, inject, useTemplateRef, ref, shallowRef } from 'vue'
 import type { MsgItemElem } from '@renderer/function/elements/information'
 import { Connector } from '@renderer/function/connect'
+import { loadForwardContent } from '@renderer/function/msg'
 import { useSettingsStore } from '@renderer/state/settings'
 import { Logger, LogType, PopInfo, PopType } from '@renderer/function/base'
 import { getMsgRawTxt, pokeAnime } from '@renderer/function/utils/msgUtil'
@@ -880,41 +881,38 @@ function sendPlay(info: MusicInfo) {
     addMusic(info, 'current', true)
 }
 
-function openMerge(seg: any) {
-    if (!Array.isArray(seg.content)) {
-        new PopInfo().add(PopType.ERR, $t('合并转发解析失败'))
-        return
-    }
+const openingForward = shallowRef<MsgItemElem>()
+const failedForward = shallowRef<MsgItemElem>()
 
-    const mergeData: MergeStackData = {
-        messageList: [],
-        imageList: [],
-        placeCache: 0,
-        forwardMsg: data
-    }
-
-    mergeData.messageList = seg.content
-    const imgList = [] as {
-        index: number
-        message_id: string
-        img_url: string
-    }[]
-    let index = 0
-    mergeData.messageList.forEach((item) => {
-        item.message?.forEach((msg) => {
-            if (msg.type == 'image') {
-                imgList.push({
-                    index: index,
-                    message_id: item.message_id,
-                    img_url: msg.url,
+async function openMerge(seg: MsgItemElem) {
+    if (openingForward.value === seg) return
+    const session = chatStore.chatInfo.show
+    const parent = chatStore.mergeMsgStack.at(-1)
+    openingForward.value = seg
+    failedForward.value = undefined
+    try {
+        const nodes = await loadForwardContent(seg, type === 'merge' ? undefined : data.message_id)
+        if (openingForward.value !== seg || !msgMain.value?.isConnected || chatStore.chatInfo.show !== session ||
+            chatStore.mergeMsgStack.at(-1) !== parent || !data.message.includes(seg)) return
+        if (!nodes.length) {
+            failedForward.value = seg
+            return
+        }
+        seg.content = nodes
+        const imageList: MergeStackData['imageList'] = []
+        for (const node of nodes) {
+            for (const image of node.message) {
+                if (image.type === 'image' && image.url) imageList.push({
+                    index: imageList.length, message_id: node.message_id, img_url: image.url,
                 })
-                index++
             }
-        })
-    })
-    mergeData.imageList = imgList
-
-    chatStore.mergeMsgStack.push(mergeData)
+        }
+        chatStore.mergeMsgStack.push({ messageList: nodes, imageList, placeCache: 0, forwardMsg: data })
+    } catch {
+        if (openingForward.value === seg) failedForward.value = seg
+    } finally {
+        if (openingForward.value === seg) openingForward.value = undefined
+    }
 }
 
 function isFace(item: any) {
