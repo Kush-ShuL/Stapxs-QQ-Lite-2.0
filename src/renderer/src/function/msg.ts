@@ -56,7 +56,7 @@ import { Notify } from './notify'
 import { backend } from '@renderer/runtime/backend'
 import { cacheRecentMessages, readRecentMessages, recentChatKey } from './utils/recentMessages'
 import { dbCacheImage, dbSaveMessages, saveMessagesWithSideEffects } from './utils/localHistoryUtil'
-import { imageSource, mergeSentMessage, sentImageKey } from './utils/messageImage'
+import { forgetSentPreviews, getSentPreviews, imageSource, isImageSegment, mergeSentMessage, rememberSentPreviews, sentImageKey, sentPreviewKey } from './utils/messageImage'
 import {
     addDownloadTask,
     completeUploadTask,
@@ -1009,6 +1009,7 @@ const msgFunctions = {
         if (msg.message_id == undefined) {
             msg.message_id = msg.data?.message_id
             if (msg.message_id == null) {
+                forgetSentPreviews(sentPreviewKey(login.address, authStore.loginInfo.uin, echoList[2]))
                 const pending = chatStore.messageList.find(item => item.fake_message_id === echoList[2])
                 if (pending) pending.send_failed = true
                 return
@@ -1024,19 +1025,24 @@ const msgFunctions = {
             const messageId = echoList[2]
             // 去 messagelist 里找到这条消息
             const placeholder = chatStore.messageList.find(item => item.fake_message_id === messageId)
+            const account = authStore.loginInfo.uin
+            const pendingKey = sentPreviewKey(login.address, account, messageId)
+            const sources = getSentPreviews(pendingKey) ?? placeholder?.message.filter(isImageSegment).map(imageSource)
+            if (sources?.length) {
+                rememberSentPreviews(sentPreviewKey(login.address, account, msg.message_id), sources)
+                forgetSentPreviews(pendingKey)
+                if (!useSettingsStore().sysConfig.disable_local_history_image_cache) {
+                    sources.forEach((source: string | undefined, index: number) => {
+                        if (!source?.startsWith('data:image/')) return
+                        void dbCacheImage(account, sentImageKey(msg.message_id, index),
+                            source.slice(5, source.indexOf(';')), source.slice(source.indexOf(',') + 1))
+                    })
+                }
+            }
             if (placeholder) {
                 const received = chatStore.messageList.find(item => item !== placeholder && String(item.message_id) === String(msg.message_id))
                 placeholder.message_id = msg.message_id
                 placeholder.fake_msg = false
-                if (!useSettingsStore().sysConfig.disable_local_history_image_cache) {
-                    getImageSegments(placeholder).forEach((image, index) => {
-                        const source = imageSource(image)
-                        if (!source?.startsWith('data:image/')) return
-                        const comma = source.indexOf(',')
-                        void dbCacheImage(authStore.loginInfo.uin, sentImageKey(msg.message_id, index),
-                            source.slice(5, source.indexOf(';')), source.slice(comma + 1))
-                    })
-                }
                 if (received) {
                     mergeSentMessage(placeholder, received)
                     chatStore.messageList.splice(chatStore.messageList.indexOf(received), 1)
@@ -2010,16 +2016,6 @@ function prepareMessageSegments(msg: any) {
         return segment
     })
 
-    //#region == lgr 商场表情 =============================
-    // 过滤掉mface后面尾随的字符串
-    const filter: any[] = []
-    for (let id = 0; id < msg.message.length; id++) {
-        const seg = msg.message[id]
-        filter.push(seg)
-        if (seg.type === 'mface' && msg.message[id + 1]?.type === 'text' && msg.message[id + 1].text === seg.summary) id++
-    }
-    msg.message = filter
-    //#endregion
     return msg
 }
 

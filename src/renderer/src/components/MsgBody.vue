@@ -94,7 +94,8 @@
                             :id="getMdHTML(item.content, 'msg-md-' + data.message_id)"
                             class="msg-md" />
                         <MessageImage v-else-if="item.type === 'image' || item.type === 'mface'"
-                            :item="item" :message-id="data.message_id" :own="isMe" :cached="!!data._from_local_db"
+                            :item="item" :message-id="data.message_id"
+                            :own="type !== 'merge' && String(authStore.loginInfo.uin) === String(data.sender.user_id)" :cached="!!data._from_local_db"
                             :image-index="imageIndices[Number(index)]"
                             :class="[imgStyle(data.message.length, Number(index), isFace(item) || item.type === 'mface' || item.file === 'marketface'),
                                 { 'msg-mface': item.type === 'mface' || item.file === 'marketface' }]"
@@ -303,6 +304,7 @@
 
 <script setup lang="ts">
 import { replyTargetId } from '@renderer/function/utils/quotedMessage'
+import { isImageSegment } from '@renderer/function/utils/messageImage'
 import Option from '@renderer/function/option'
 import markdownit from 'markdown-it'
 
@@ -452,7 +454,7 @@ const trueLang = getTrueLang()
 const textIndex = ref({} as { [key: string]: number })
 const imageIndices = computed(() => {
     let ordinal = 0
-    return data.message.map((segment: MsgItemElem) => segment.type === 'image' ? ordinal++ : -1)
+    return data.message.map((segment: MsgItemElem) => isImageSegment(segment) ? ordinal++ : -1)
 })
 
 //#endregion

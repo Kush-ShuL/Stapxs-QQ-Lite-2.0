@@ -6,7 +6,7 @@
  */
 
 import { backend } from '@renderer/runtime/backend'
-import { getMsgRawTxt } from './msgUtil'
+import { getMsgRawTxt, withoutStickerLabels } from './msgUtil'
 import { Logger } from '../base'
 import { useSettingsStore } from '@renderer/state/settings'
 import { useAuthStore } from '@renderer/state/auth'
@@ -477,7 +477,7 @@ function deserializeRecord(record: LocalMsgRecord): any {
             ...(group ? { group_id: record.chat_id } : { user_id: record.chat_id }),
         }
     }
-    const message = deserializeMsgSegments(record.message)
+    const message = withoutStickerLabels(deserializeMsgSegments(record.message))
 
     // 判断是否为自己发送的消息，还原 post_type
     const isSelf = record.sender_id === Number(authStore.loginInfo.uin)

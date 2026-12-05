@@ -18,7 +18,7 @@ export class Img {
     }
 
     get src(): string {
-        return backend.proxyUrl(this._src)
+        return backend.proxyUrl(this._src, true)
     }
 
 

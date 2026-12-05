@@ -1,5 +1,6 @@
 import { decodeCQ, encodeCQ } from './cqCode'
 import jp from 'jsonpath'
+import Emoji from '../model/emoji'
 import app from '@renderer/main'
 import anime from 'animejs'
 import option from '@renderer/function/option'
@@ -7,7 +8,8 @@ import option from '@renderer/function/option'
 import { Logger, PopInfo, PopType } from '@renderer/function/base'
 import { useSettingsStore } from '@renderer/state/settings'
 import { v4 as uuid } from 'uuid'
-import { Connector } from '@renderer/function/connect'
+import { Connector, login } from '@renderer/function/connect'
+import { imageSource, isImageSegment, rememberSentPreviews, sentPreviewKey } from './messageImage'
 import {
     BotMsgType,
     type MsgItemElem,
@@ -222,7 +224,27 @@ export function parseMsgList(
             }
         }
     }
+    for (const item of list) {
+        if (Array.isArray(item.message)) item.message = withoutStickerLabels(item.message)
+    }
     return list
+}
+
+function stickerLabel(text: string) {
+    return text.trim().replace(/^\[(.*)\]$/, '$1').replace(/^\/:?/, '')
+}
+
+export function withoutStickerLabels(segments: MsgItemElem[]) {
+    return segments.filter((segment, index) => {
+        if (segment.type !== 'text' || index === 0) return true
+        const sticker = segments[index - 1]
+        if (sticker.type !== 'face' && sticker.type !== 'mface' && !(sticker.type === 'image' &&
+            (sticker.emoji_id || sticker.file === 'marketface' || Number(sticker.sub_type ?? sticker.subType) > 0 || sticker.asface))) return true
+        const label = stickerLabel(segment.text ?? '')
+        const names = [sticker.summary, sticker.text, sticker.name, sticker.emoji_name]
+        if (sticker.type === 'face') names.push(Emoji.descMap.get(String(sticker.id)))
+        return !names.some(name => typeof name === 'string' && label && stickerLabel(name) === label)
+    })
 }
 
 /**
@@ -378,6 +400,8 @@ export function sendMsgRaw(
                 }
             }
         })
+        rememberSentPreviews(sentPreviewKey(login.address, authStore.loginInfo.uin, msgUUID),
+            preShowMsg.filter(isImageSegment).map(imageSource))
         const showMsg = {
             fake_msg: true,
             message_id: msgUUID,

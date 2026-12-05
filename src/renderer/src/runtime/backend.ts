@@ -48,9 +48,10 @@ export const backend = {
      * @param url 需要转换的 URL
      * @returns 转换后的 URL
      */
-    proxyUrl(url: string) {
+    proxyUrl(url: string, image = false) {
         if (this.proxy && url && url.startsWith('http')) {
-            return `http://localhost:${this.proxy}/proxy?url=${encodeURIComponent(url)}`
+            const route = image && this.type === 'tauri' ? 'assets' : 'proxy'
+            return `http://localhost:${this.proxy}/${route}?url=${encodeURIComponent(url)}`
         } else {
             return url
         }
@@ -70,7 +71,7 @@ export const backend = {
             }
             logger.add(LogType.DEBUG, '移动端图片代理失败，回退到普通代理 URL', { url })
         }
-        return this.proxyUrl(url)
+        return this.proxyUrl(url, true)
     },
 
     /**
@@ -81,10 +82,10 @@ export const backend = {
     unProxyUrl(url: string) {
         if (this.proxy && url && url.startsWith('http://localhost')) {
             const urlObj = new URL(url)
-            if (urlObj.pathname == '/proxy') {
+            if (urlObj.pathname === '/proxy' || urlObj.pathname === '/assets') {
                 const realUrl = urlObj.searchParams.get('url')
                 if (realUrl) {
-                    return decodeURIComponent(realUrl)
+                    return realUrl
                 }
             }
         }
