@@ -300,20 +300,41 @@
                 <font-awesome-icon :icon="['fas', 'database']" />
                 <div>
                     <label for="opt-function-enable-local-history">{{ $t('启用消息存储') }}</label>
-                    <span>{{ $t('保存消息记录何尝不是一种囤囤鼠') }}</span>
+                    <span>{{ $t('将消息和图片缓存在本机加密数据库中') }}</span>
                 </div>
                 <label class="ss-switch">
                     <input id="opt-function-enable-local-history" v-model="settingsStore.sysConfig.enable_local_history"
-                        type="checkbox" name="enable_local_history" @change="save">
+                        type="checkbox" name="enable_local_history" :disabled="storageBusy" @change="save">
                     <div>
                         <div />
                     </div>
                 </label>
             </div>
-            <div v-if="settingsStore.sysConfig.enable_local_history" class="tip">
-                {{
-                    $t('Stapxs QQ Lite 支持将消息缓存至本地，消息将以加密数据库的方式安全的保存。')
-                }}
+            <template v-if="storage">
+                <div class="opt-item storage-option">
+                    <font-awesome-icon :icon="['fas', 'folder-open']" />
+                    <div>
+                        <label for="history-directory">{{ $t('存储位置') }}</label>
+                        <span :title="storage.directory">{{ storage.directory }}</span>
+                    </div>
+                    <button id="history-directory" type="button" class="ss-button"
+                        :disabled="storageBusy" @click="chooseStorage">{{ $t('更改位置') }}</button>
+                </div>
+                <div class="opt-item storage-option">
+                    <font-awesome-icon :icon="['fas', 'file-zipper']" />
+                    <div>
+                        <label for="history-compression">{{ $t('整库压缩') }}</label>
+                        <span>{{ $t('Zstd 更省空间，LZ4 更快。切换时会重新压缩已有数据。') }}</span>
+                    </div>
+                    <select id="history-compression" :value="storage.compression"
+                        :disabled="storageBusy" @change="chooseCompression">
+                        <option value="zstd">Zstd</option>
+                        <option value="lz4">LZ4</option>
+                    </select>
+                </div>
+            </template>
+            <div v-if="storageBusy || storageError" class="tip" role="status">
+                {{ storageBusy ? $t('正在迁移并校验消息库，请保持应用运行。') : storageError }}
             </div>
             <div v-if="settingsStore.sysConfig.enable_local_history" class="opt-item">
                 <div :class="checkDefault('mixed_load_messages')" />
@@ -343,6 +364,7 @@
                     <input id="opt-function-disable-local-history-image-cache" v-model="settingsStore.sysConfig.disable_local_history_image_cache"
                         type="checkbox"
                         name="disable_local_history_image_cache"
+                        :disabled="storageBusy"
                         @change="toggleLocalHistoryImageCache">
                     <div>
                         <div />
@@ -448,6 +470,47 @@
     const clearImageProgressText = ref('')
     const ndt = ref(0)
     const ndv = ref(false)
+    type StorageSettings = { directory: string, compression: 'zstd' | 'lz4' }
+    const storage = ref<StorageSettings>()
+    const storageBusy = ref(false)
+    const storageError = ref('')
+
+    watch(() => settingsStore.sysConfig.enable_local_history, async enabled => {
+        if (enabled === undefined || backend.type !== 'tauri' || storage.value) return
+        const result = await backend.call(undefined, 'db:getStorage', true)
+        if (result) storage.value = result
+        else storageError.value = $t('读取消息存储设置失败')
+    }, { immediate: true })
+
+    async function chooseStorage() {
+        const directory = await backend.call(undefined, 'sys:selectFolder', true)
+        if (directory && storage.value && directory !== storage.value.directory) {
+            await changeStorage({ ...storage.value, directory })
+        }
+    }
+
+    async function chooseCompression(event: Event) {
+        if (!storage.value) return
+        const select = event.target as HTMLSelectElement
+        const compression = select.value as StorageSettings['compression']
+        select.value = storage.value.compression
+        await changeStorage({ ...storage.value, compression })
+    }
+
+    async function changeStorage(next: StorageSettings) {
+        if (storageBusy.value) return
+        storageBusy.value = true
+        storageError.value = ''
+        try {
+            const { invoke } = await import('@tauri-apps/api/core')
+            storage.value = await invoke<StorageSettings>('db_change_storage', { storage: next })
+            if (settingsStore.sysConfig.enable_local_history) await loadDbStats()
+        } catch (error) {
+            storageError.value = String(error)
+        } finally {
+            storageBusy.value = false
+        }
+    }
 
     watch(() => authStore.loginInfo.uin, (uin) => {
         if (uin && settingsStore.sysConfig.enable_local_history) {
@@ -585,6 +648,18 @@
     }
 </script>
 <style>
+    .opt-item.storage-option > div {
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+    .opt-item.storage-option > button,
+    .opt-item.storage-option > select {
+        flex: 0 0 auto;
+        width: 100px;
+        height: 32px;
+        text-align: center;
+        cursor: pointer;
+    }
     .ss-switch input:checked ~ div {
         background: var(--color-main) !important;
     }

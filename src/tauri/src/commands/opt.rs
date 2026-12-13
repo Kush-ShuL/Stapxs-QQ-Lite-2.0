@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use log::info;
-use tauri::{command, AppHandle};
+use tauri::{command, AppHandle, State};
+use super::db::DbState;
 use tauri_plugin_store::StoreBuilder;
 use serde_json::Value as JsonValue;
 
@@ -20,10 +20,13 @@ pub fn opt_store(app: AppHandle, key: String, value: String) -> Result<(), Strin
     Ok(())
 }
 
-#[command]
-pub fn opt_save_all(app: AppHandle, data: HashMap<String, JsonValue>) -> Result<(), String> {
+#[command(async)]
+pub fn opt_save_all(app: AppHandle, db: State<DbState>, data: HashMap<String, JsonValue>) -> Result<(), String> {
     let store =
         StoreBuilder::new(&app, ".settings.dat").build().map_err(|e| e.to_string())?;
+    if let Some(enabled) = data.get("enable_local_history") {
+        db.set_enabled(enabled.as_bool().unwrap_or_else(|| enabled.as_str() == Some("true")))?;
+    }
     for (key, value) in data {
         store.set(key, value);
     }

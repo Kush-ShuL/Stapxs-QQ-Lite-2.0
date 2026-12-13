@@ -87,7 +87,7 @@ pub fn run() {
                 .map(|v| v.as_bool().unwrap_or_else(|| v.as_str() == Some("true")))
                 .unwrap_or(false);
 
-            app.manage(DbState::new(data_dir, enable_local_history));
+            app.manage(DbState::new(data_dir, enable_local_history)?);
 
             // 初始化全局通知管理器 ============
             let app_id = app.config().identifier.clone();
@@ -254,6 +254,8 @@ pub fn run() {
             commands::opt::opt_get_all,
             commands::opt::opt_get,
             commands::opt::opt_clear_all,
+            commands::db::db_get_storage,
+            commands::db::db_change_storage,
             commands::db::db_save_messages,
             commands::db::db_get_latest,
             commands::db::db_get_message,

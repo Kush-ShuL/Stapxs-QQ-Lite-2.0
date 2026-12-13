@@ -1,36 +1,55 @@
 use base64::{engine::general_purpose, Engine as _};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use log::{debug, error, info};
+use log::{debug, info};
 use rand::RngCore;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod archive;
+mod compression;
+mod pages;
+mod storage;
+use compression::Compression;
+pub use storage::Storage;
+
 // ── 全局状态 ────────────────────────────────────────────────
 
 /// Tauri managed state：用 Mutex 包装 SQLite 连接
-pub struct DbState(pub Mutex<DbStateInner>);
+pub struct DbState(Mutex<DbStateInner>);
 
-pub struct DbStateInner {
-    pub data_dir: PathBuf,
-    pub enabled: bool,
-    pub conn: Option<Connection>,
+struct DbStateInner {
+    config_dir: PathBuf,
+    storage: Storage,
+    enabled: bool,
+    conn: Option<Connection>,
 }
 
 impl DbState {
-    pub fn new(data_dir: PathBuf, enabled: bool) -> Self {
-        Self(Mutex::new(DbStateInner {
-            data_dir,
+    pub fn new(config_dir: PathBuf, enabled: bool) -> anyhow::Result<Self> {
+        let storage = Storage::load(&config_dir)?;
+        Ok(Self(Mutex::new(DbStateInner {
+            config_dir,
+            storage,
             enabled,
             conn: None,
-        }))
+        })))
+    }
+
+    pub fn set_enabled(&self, enabled: bool) -> Result<(), String> {
+        let mut inner = self.0.lock().map_err(|e| e.to_string())?;
+        inner.enabled = enabled;
+        if !enabled {
+            inner.conn = None;
+        }
+        Ok(())
     }
 
     fn with_conn<T, F>(&self, f: F) -> Result<T, String>
     where
-        F: FnOnce(&Connection) -> Result<T, String>,
+        F: FnOnce(&Connection, &Storage) -> Result<T, String>,
     {
         let mut inner = self.0.lock().map_err(|e| e.to_string())?;
 
@@ -39,7 +58,7 @@ impl DbState {
         }
 
         if inner.conn.is_none() {
-            let conn = open_db(inner.data_dir.clone()).map_err(|e| e.to_string())?;
+            let conn = inner.storage.open(&inner.config_dir).map_err(|e| e.to_string())?;
             inner.conn = Some(conn);
             info!("SQLite 数据库懒加载初始化完成");
         }
@@ -49,8 +68,23 @@ impl DbState {
             .as_ref()
             .ok_or_else(|| "无法获取数据库连接".to_string())?;
 
-        f(conn)
+        f(conn, &inner.storage)
     }
+}
+
+#[tauri::command(async)]
+pub fn db_get_storage(state: State<DbState>) -> Result<Storage, String> {
+    Ok(state.0.lock().map_err(|e| e.to_string())?.storage.clone())
+}
+
+#[tauri::command]
+pub async fn db_change_storage(app: AppHandle, storage: Storage) -> Result<Storage, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<DbState>();
+        let mut inner = state.0.lock().map_err(|e| e.to_string())?;
+        inner.change_storage(storage).map_err(|e| e.to_string())?;
+        Ok(inner.storage.clone())
+    }).await.map_err(|e| e.to_string())?
 }
 
 // ── 数据结构 ────────────────────────────────────────────────
@@ -83,6 +117,10 @@ pub struct MsgRecord {
 /// 获取当前平台的数据库加密密钥。
 /// 若系统密码管理器不可用，回退到设备本地随机密钥文件（每台设备唯一）。
 fn get_db_key(db_path: &std::path::Path) -> Result<String, String> {
+    let fallback = db_path.with_extension("dbkey");
+    if fallback.is_file() {
+        return get_or_create_fallback_db_key(&fallback);
+    }
     #[cfg(target_os = "macos")]
     {
         match crate::commands::keychain::get_or_create_db_key() {
@@ -105,8 +143,10 @@ fn get_db_key(db_path: &std::path::Path) -> Result<String, String> {
         }
     }
 
-    let fallback_path = db_path.with_extension("dbkey");
-    get_or_create_fallback_db_key(&fallback_path)
+    if db_path.metadata().is_ok_and(|m| m.len() > 0) {
+        return Err("无法访问原有的数据库密钥".to_string());
+    }
+    get_or_create_fallback_db_key(&fallback)
 }
 
 fn get_or_create_fallback_db_key(path: &std::path::Path) -> Result<String, String> {
@@ -144,29 +184,6 @@ fn get_or_create_fallback_db_key(path: &std::path::Path) -> Result<String, Strin
 
 // ── 初始化 ──────────────────────────────────────────────────
 
-/// 打开（或创建）数据库，建表建索引
-pub fn open_db(data_dir: PathBuf) -> rusqlite::Result<Connection> {
-    std::fs::create_dir_all(&data_dir).ok();
-    let db_path = data_dir.join("messages.db");
-
-    open_or_recreate(db_path)
-}
-
-/// 尝试以加密模式打开数据库；失败直接抛出异常结束
-fn open_or_recreate(db_path: std::path::PathBuf) -> rusqlite::Result<Connection> {
-    match try_open_encrypted(&db_path) {
-        Ok(conn) => Ok(conn),
-        Err(e) => {
-            log::warn!(
-                "无法以加密模式打开 {:?}（{}）",
-                db_path, e
-            );
-            // 直接退出应用
-            std::process::exit(1);
-        }
-    }
-}
-
 /// 打开并执行加密初始化，返回就绪的连接
 fn try_open_encrypted(db_path: &std::path::Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(db_path)?;
@@ -174,52 +191,11 @@ fn try_open_encrypted(db_path: &std::path::Path) -> rusqlite::Result<Connection>
     // 从平台密码管理器获取加密密钥（必须在任何其他操作之前执行）
     let key = get_db_key(db_path)
         .map_err(|e| rusqlite::Error::InvalidParameterName(format!("数据库密钥不可用：{}", e)))?;
-    conn.execute_batch(&format!("PRAGMA key = '{}';" , key))?;
+    conn.pragma_update(None, "key", key)?;
 
     // 验证密钥是否正确（query sqlite_master 是 SQLCipher 推荐的验证方式）
     conn.execute_batch("SELECT count(*) FROM sqlite_master;")?;
 
-    // WAL 模式：并发读写性能更好
-    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
-
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS messages (
-            id          INTEGER PRIMARY KEY AUTOINCREMENT,
-            self_id     TEXT    NOT NULL,
-            message_id  TEXT    NOT NULL,
-            chat_id     INTEGER NOT NULL,
-            chat_type   TEXT    NOT NULL,
-            sender_id   INTEGER NOT NULL,
-            sender_name TEXT,
-            seq         INTEGER,
-            time        INTEGER NOT NULL,
-            message     TEXT    NOT NULL,
-            raw_message TEXT,
-            revoked     INTEGER NOT NULL DEFAULT 0,
-            created_at  INTEGER NOT NULL,
-            UNIQUE(self_id, message_id)
-        );
-
-        CREATE INDEX IF NOT EXISTS idx_messages_chat
-            ON messages(self_id, chat_id, time, id);
-        ",
-    )?;
-
-    // 迁移：为旧数据库添加 seq 列（若列已存在则静默忽略）
-    let _ = conn.execute_batch("ALTER TABLE messages ADD COLUMN seq INTEGER;");
-
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS images (
-            id         INTEGER PRIMARY KEY AUTOINCREMENT,
-            self_id    TEXT    NOT NULL,
-            url_hash   TEXT    NOT NULL,
-            mime_type  TEXT    NOT NULL DEFAULT 'image/jpeg',
-            data       BLOB    NOT NULL,
-            created_at INTEGER NOT NULL,
-            UNIQUE(self_id, url_hash)
-        );
-        ",
-    )?;
 
     Ok(conn)
 }
@@ -229,13 +205,14 @@ fn try_open_encrypted(db_path: &std::path::Path) -> rusqlite::Result<Connection>
 /// 批量保存消息（已存在的 message_id 自动忽略，不覆盖）
 ///
 /// 返回实际插入的条数。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_save_messages(
     state: State<DbState>,
     self_id: String,
     messages: Vec<MsgRecord>,
 ) -> Result<usize, String> {
-    state.with_conn(|conn| {
+    state.with_conn(|conn, _| {
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         let now = chrono::Utc::now().timestamp_millis();
         let mut inserted = 0usize;
 
@@ -271,17 +248,18 @@ pub fn db_save_messages(
             inserted += n;
         }
 
+        tx.commit().map_err(|e| e.to_string())?;
         debug!("成功保存 {} 条消息", inserted);
 
         Ok(inserted)
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_get_message(
     state: State<DbState>, self_id: String, chat_id: i64, chat_type: String, message_id: String,
 ) -> Result<Option<MsgRecord>, String> {
-    state.with_conn(|conn| {
+    state.with_conn(|conn, _| {
         let exact = conn.query_row(
             "SELECT message_id, chat_id, chat_type, sender_id, sender_name,
                     seq, time, message, raw_message, revoked
@@ -305,14 +283,14 @@ pub fn db_get_message(
 }
 
 /// 获取某会话最新 n 条消息（正序，含撤回标记）
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_get_latest(
     state: State<DbState>,
     self_id: String,
     chat_id: i64,
     n: i64,
 ) -> Result<Vec<MsgRecord>, String> {
-    state.with_conn(|conn| {
+    state.with_conn(|conn, _| {
         let mut stmt = conn
             .prepare(
                 "SELECT message_id, chat_id, chat_type, sender_id, sender_name,
@@ -327,8 +305,8 @@ pub fn db_get_latest(
         let mut list: Vec<MsgRecord> = stmt
             .query_map(params![self_id, chat_id, n], row_to_record)
             .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|e| e.to_string())?;
 
         // DESC 查询 → 翻转为正序（旧→新）
         list.reverse();
@@ -339,7 +317,7 @@ pub fn db_get_latest(
 /// 获取锚点消息之前（更旧）的 n 条，不含锚点本身，正序返回
 ///
 /// 典型用途：上拉加载更多历史。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_get_before(
     state: State<DbState>,
     self_id: String,
@@ -347,7 +325,7 @@ pub fn db_get_before(
     message_id: String,
     n: i64,
 ) -> Result<Vec<MsgRecord>, String> {
-    state.with_conn(|conn| {
+    state.with_conn(|conn, _| {
         let anchor = get_anchor(conn, &self_id, &message_id)
             .ok_or_else(|| format!("message_id '{}' not found in local db", message_id))?;
 
@@ -369,8 +347,8 @@ pub fn db_get_before(
                 row_to_record,
             )
             .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|e| e.to_string())?;
 
         list.reverse();
         Ok(list)
@@ -380,7 +358,7 @@ pub fn db_get_before(
 /// 获取指定时间戳之前（更旧）的 n 条，不含时间更新于锚点之后的消息，正序返回。
 ///
 /// 典型用途：没有 seq/message_id 可用时，按 time 作为上拉历史锚点。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_get_before_by_time(
     state: State<DbState>,
     self_id: String,
@@ -392,7 +370,7 @@ pub fn db_get_before_by_time(
         return Ok(vec![]);
     }
 
-    state.with_conn(|conn| {
+    state.with_conn(|conn, _| {
         let mut stmt = conn
             .prepare(
                 "SELECT message_id, chat_id, chat_type, sender_id, sender_name,
@@ -408,8 +386,8 @@ pub fn db_get_before_by_time(
         let mut list: Vec<MsgRecord> = stmt
             .query_map(params![self_id, chat_id, before_time, n], row_to_record)
             .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|e| e.to_string())?;
 
         list.reverse();
         Ok(list)
@@ -419,7 +397,7 @@ pub fn db_get_before_by_time(
 /// 获取锚点消息之后（更新）的 n 条，不含锚点本身，正序返回
 ///
 /// 典型用途：跳转到指定消息后加载后续内容。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_get_after(
     state: State<DbState>,
     self_id: String,
@@ -427,7 +405,7 @@ pub fn db_get_after(
     message_id: String,
     n: i64,
 ) -> Result<Vec<MsgRecord>, String> {
-    state.with_conn(|conn| {
+    state.with_conn(|conn, _| {
         let anchor = get_anchor(conn, &self_id, &message_id)
             .ok_or_else(|| format!("message_id '{}' not found in local db", message_id))?;
 
@@ -449,8 +427,8 @@ pub fn db_get_after(
                 row_to_record,
             )
             .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|e| e.to_string())?;
 
         Ok(list)
     })
@@ -459,14 +437,14 @@ pub fn db_get_after(
 /// 在指定会话中按关键词全文搜索消息（在 raw_message 中匹配）
 ///
 /// 返回匹配的消息列表，正序（旧→新）。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_search_messages(
     state: State<DbState>,
     self_id: String,
     chat_id: i64,
     query: String,
 ) -> Result<Vec<MsgRecord>, String> {
-    state.with_conn(|conn| {
+    state.with_conn(|conn, _| {
         let pattern = format!("%{}%", query);
 
         let mut stmt = conn
@@ -483,8 +461,8 @@ pub fn db_search_messages(
         let list: Vec<MsgRecord> = stmt
             .query_map(params![self_id, chat_id, pattern], row_to_record)
             .map_err(|e| e.to_string())?
-            .filter_map(|r| r.ok())
-            .collect();
+            .collect::<rusqlite::Result<_>>()
+            .map_err(|e| e.to_string())?;
 
         Ok(list)
     })
@@ -493,13 +471,13 @@ pub fn db_search_messages(
 /// 将某条消息标记为已撤回
 ///
 /// 返回是否命中（true = 找到并更新了该消息）。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_revoke_message(
     state: State<DbState>,
     self_id: String,
     message_id: String,
 ) -> Result<bool, String> {
-    state.with_conn(|conn| {
+    state.with_conn(|conn, _| {
         let n = conn
             .execute(
                 "UPDATE messages SET revoked = 1
@@ -526,13 +504,12 @@ pub struct DbStats {
 }
 
 /// 获取当前账号的消息存储统计信息
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_get_stats(
     state: State<DbState>,
-    app_handle: tauri::AppHandle,
     self_id: String,
 ) -> Result<DbStats, String> {
-    state.with_conn(|conn| {
+    state.with_conn(|conn, storage| {
         let total: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM messages WHERE self_id = ?1 AND revoked = 0",
@@ -543,19 +520,15 @@ pub fn db_get_stats(
 
         let (image_count, image_cache_bytes): (i64, i64) = conn
             .query_row(
-                "SELECT COUNT(*), COALESCE(SUM(LENGTH(data)), 0) FROM images WHERE self_id = ?1",
+                "SELECT (SELECT count(*) FROM images WHERE self_id=?1),
+                        coalesce(sum(length(data)),0) FROM image_data
+                   WHERE digest IN (SELECT digest FROM images WHERE self_id=?1)",
                 params![self_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .unwrap_or((0, 0));
 
-        let data_dir = app_handle
-            .path()
-            .app_data_dir()
-            .map_err(|e| e.to_string())?;
-        let db_size = std::fs::metadata(data_dir.join("messages.db"))
-            .map(|m| m.len())
-            .unwrap_or(0);
+        let db_size = fs::metadata(storage.directory.join("messages.db")).map_err(|e| e.to_string())?.len();
 
         Ok(DbStats {
             total_messages: total,
@@ -600,7 +573,7 @@ pub struct DbClearImagesResult {
 /// 将图片缓存到本地数据库
 ///
 /// `data` 为 base64 编码的原始图片字节，后端将解码后以 BLOB 形式加密存储。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_cache_image(
     state: State<DbState>,
     self_id: String,
@@ -608,7 +581,7 @@ pub fn db_cache_image(
     mime_type: String,
     data: String,
 ) -> Result<(), String> {
-    state.with_conn(|conn| {
+    state.with_conn(|conn, _| {
         let bytes = general_purpose::STANDARD
             .decode(&data)
             .map_err(|e| e.to_string())?;
@@ -616,12 +589,10 @@ pub fn db_cache_image(
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs() as i64;
-        conn.execute(
-            "INSERT OR IGNORE INTO images (self_id, url_hash, mime_type, data, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![self_id, url_hash, mime_type, bytes, now],
-        )
-        .map_err(|e| e.to_string())?;
+        let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        archive::cache_image(&tx, &self_id, &url_hash, &mime_type, &bytes, now)
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
         Ok(())
     })
 }
@@ -629,15 +600,16 @@ pub fn db_cache_image(
 /// 从本地数据库获取已缓存的图片
 ///
 /// 返回 `CachedImage`（含 MIME 类型和 base64 编码数据），若未缓存则返回 `None`。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_get_image(
     state: State<DbState>,
     self_id: String,
     url_hash: String,
 ) -> Result<Option<CachedImage>, String> {
-    state.with_conn(|conn| {
+    state.with_conn(|conn, _| {
         let result: rusqlite::Result<(String, Vec<u8>)> = conn.query_row(
-            "SELECT mime_type, data FROM images WHERE self_id = ?1 AND url_hash = ?2",
+            "SELECT mime_type, data FROM images JOIN image_data USING(digest)
+             WHERE self_id = ?1 AND url_hash = ?2",
             params![self_id, url_hash],
             |row| Ok((row.get(0)?, row.get(1)?)),
         );
@@ -655,14 +627,15 @@ pub fn db_get_image(
 /// 清理当前账号的图片缓存
 ///
 /// 返回实际删除的图片条数。
-#[tauri::command]
+#[tauri::command(async)]
 pub fn db_clear_images(
     state: State<DbState>,
     app_handle: AppHandle,
     self_id: String,
 ) -> Result<DbClearImagesResult, String> {
-    state.with_conn(|conn| {
-        let batch_size = 500i64;
+    state.with_conn(|conn, _| {
+        // Keep the in-memory rollback journal bounded for large cached images.
+        let batch_size = 32i64;
         let total: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM images WHERE self_id = ?1",
