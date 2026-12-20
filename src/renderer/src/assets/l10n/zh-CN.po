@@ -1015,6 +1015,12 @@ msgstr ""
 msgid "戳一戳"
 msgstr ""
 
+msgid "戳了戳"
+msgstr ""
+
+msgid "戳一戳发送失败"
+msgstr ""
+
 msgid "语音"
 msgstr ""
 

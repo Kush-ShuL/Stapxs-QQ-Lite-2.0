@@ -25,6 +25,11 @@ export function getSessionId(item: Session) {
     return Number(item.user_id ?? item.group_id)
 }
 
+export function pinnedSessionIds(topInfo: Record<string, (number | string)[]> | null, account: string | number) {
+    const ids = topInfo?.[account]
+    return new Set(Array.isArray(ids) ? ids.map(Number).filter(id => Number.isSafeInteger(id) && id > 0) : [])
+}
+
 export function findSessionContact(
     contacts: Session[],
     sessionId: number,

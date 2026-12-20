@@ -25,6 +25,7 @@ import { useChatStore } from '@renderer/state/chat'
 import {
     findSessionContact,
     getSessionId,
+    pinnedSessionIds,
 } from './sessionUtil'
 
 const logger = new Logger()
@@ -552,7 +553,11 @@ export function updateBaseOnMsgList() {
     const contactStore = useContactStore()
     const settingsStore = useSettingsStore()
     const allList = getSessionList()
-    // 先更具 item.always_top 是不是 true 拆为两个数组
+    const pinned = pinnedSessionIds(settingsStore.sysConfig.top_info, useAuthStore().loginInfo.uin)
+    for (const item of allList) {
+        const top = pinned.has(getSessionId(item))
+        if (Boolean(item.always_top) !== top) item.always_top = top
+    }
     const topList = allList.filter((item) => item.always_top)
     const normalList = allList.filter((item) => !item.always_top)
     // 将两个数组按照 item.time 降序排序

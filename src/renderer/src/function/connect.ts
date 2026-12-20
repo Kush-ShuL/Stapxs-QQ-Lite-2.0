@@ -245,7 +245,7 @@ export class Connector {
     static onmessage(message: string) {
         const data = JSON.parse(message)
         logger.add(LogType.WS, 'GET：', data)
-        if (data.echo === undefined){
+        if (data.echo == null || data.echo === ''){
             dispatch(data)
         }
         if (data.echo) {

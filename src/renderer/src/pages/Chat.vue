@@ -572,6 +572,7 @@ import {
 import { Logger, LogType, PopInfo, PopType } from '@renderer/function/base'
 import { Connector } from '@renderer/function/connect'
 import { appendHistoryForQuotedMessage, recallMessage } from '@renderer/function/msg'
+import { requestPoke } from '@renderer/function/poke'
 import { focusQuotedRow } from '@renderer/function/utils/quotedScroll'
 import { useQuotedMessagesStore } from '@renderer/state/quotedMessages'
 import {
@@ -997,8 +998,9 @@ function chatScroll(event: Event, pass: boolean) {
 
 async function loadMoreHistory() {
     if (uiStore.nowGetHistory || uiStore.canLoadHistory === false || list.length === 0) return false
-    const firstMsgId = list[0].message_id
-    const firstMsgTime = Number(list[0]?.time)
+    const firstMessage = list.find(item => item.sub_type !== 'poke')
+    const firstMsgId = firstMessage?.message_id ?? 0
+    const firstMsgTime = Number(firstMessage?.time)
     const fullPage =
         authStore.jsonMap.message_list?.pagerType == 'full'
     const fullPageSize = fullPage? Math.min(chatStore.messageList.length + 20, 100): 20
@@ -2515,26 +2517,10 @@ function closeSearch() {
     scheduleResizeMainInput()
 }
 
-function sendPoke(userId: number) {
-    if (authStore.jsonMap.poke) {
-        let name = authStore.jsonMap.poke.name
-        if (
-            chat.show.type == 'user' &&
-            authStore.jsonMap.poke.private_name
-        ) {
-            name = authStore.jsonMap.poke.private_name
-        }
-        Connector.send(
-            name,
-            {
-                user_id: userId,
-                group_id: chat.show.id,
-            },
-            'sendPoke',
-        )
-    }
+function sendPoke(userId?: number) {
     tags.value.showMoreDetail = false
-    tags.value.menuDisplay.poke = false
+    closeMsgMenu()
+    if (userId) void requestPoke(userId)
 }
 
 function reedit(msgData: any) {

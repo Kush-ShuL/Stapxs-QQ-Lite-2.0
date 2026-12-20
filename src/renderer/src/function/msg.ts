@@ -53,6 +53,7 @@ import {
 } from './elements/information'
 import { NotifyInfo } from './elements/system'
 import { Notify } from './notify'
+import { receivePoke } from './poke'
 import { backend } from '@renderer/runtime/backend'
 import { cacheRecentMessages, readRecentMessages, recentChatKey } from './utils/recentMessages'
 import { dbCacheImage, dbSaveMessages, saveMessagesWithSideEffects } from './utils/localHistoryUtil'
@@ -79,6 +80,7 @@ import {
     getSessionId,
     getMissingGroupPreviewSessions,
     mergeEarlySessionContacts,
+    pinnedSessionIds,
     restoreRecentSessions,
     resolveIncomingSession,
 } from './utils/sessionUtil'
@@ -519,62 +521,9 @@ const noticeFunctions = {
     /**
      * 戳一戳
      */
-    poke: (_: string, msg: { [key: string]: any }) => {
-        const { $t } = app.config.globalProperties
-        const authStore = useAuthStore()
-        const chatStore = useChatStore()
-
-        const groupId = msg.group_id
-        const userIds = [msg.user_id, msg.target_id]
-        const info = msg.raw_info
-
-        // 如果的当前打开的会话
-        if (groupId == chatStore.chatInfo.show.id) {
-            let str = ''
-            const userInfo = [] as { txt: string; isMe: boolean }[]
-            // 用户列表
-            userIds.forEach((id) => {
-                if (id == authStore.loginInfo.uin) {
-                    userInfo.push({
-                        txt: $t('你'),
-                        isMe: true,
-                    })
-                } else {
-                    // 到群成员列表中去找这个人
-                    const user = chatStore.chatInfo.info.group_members.find(
-                        (item) => {
-                            return item.user_id == id
-                        },
-                    )
-                    if (user)
-                        userInfo.push({
-                            txt: `<span>${user.nickname}</span>`,
-                            isMe: false,
-                        })
-                }
-            })
-            // 遍历内容段
-            let getQQTimes = 0
-            info.forEach((item: any) => {
-                switch (item.type) {
-                    case 'img':
-                        str += `<img src="${backend.proxyUrl(item.src)}"/>`
-                        break
-                    case 'nor':
-                        str += item.txt
-                        break
-                    case 'qq': {
-                        str += userInfo[getQQTimes].txt
-                        getQQTimes++
-                    }
-                }
-            })
-            // 插入系统消息
-            msg.str = str
-            msg.pokeMe = userInfo[1].isMe
-            chatStore.messageList.push(msg)
-        }
-    },
+    poke: (_: string, msg: Record<string, any>) => receivePoke(msg),
+    friend_poke: (_: string, msg: Record<string, any>) => receivePoke(msg),
+    group_poke: (_: string, msg: Record<string, any>) => receivePoke(msg),
 
     approve: (_: string, msg: { [key: string]: any }) => {
         const { $t } = app.config.globalProperties
@@ -1357,18 +1306,8 @@ const msgFunctions = {
             let back = list.filter((item) => {
                 return item.chat_type == 1 || item.chat_type == 2
             })
-            // 排除掉在置顶列表里的
-            const topList = settingsStore.sysConfig.top_info as {
-                [key: string]: number[]
-            } | null
-            if (topList != null) {
-                const top = topList[authStore.loginInfo.uin]
-                if (top != undefined) {
-                    back = back.filter((item) => {
-                        return top.indexOf(Number(item.user_id)) == -1
-                    })
-                }
-            }
+            const pinned = pinnedSessionIds(settingsStore.sysConfig.top_info, authStore.loginInfo.uin)
+            back = back.filter((item: any) => !pinned.has(Number(item.user_id)))
             // 去重
             back = back.filter((item, index, arr) => {
                 return (
@@ -1604,45 +1543,16 @@ function saveUser(msg: { [key: string]: any }, type: string) {
         }
         sortContactListByPinyin(list)
         // 实时消息可能比联系人列表更早到达；用真实联系人资料接管临时会话，保留预览状态。
-        const didMergeEarlySessions = mergeEarlySessionContacts(
-            list,
-            contactStore.baseOnMsgList,
-        )
+        mergeEarlySessionContacts(list, contactStore.baseOnMsgList)
         contactStore.userList = contactStore.userList.concat(list)
-        if (
-            settingsStore.sysConfig.session_display_mode === 'all' ||
-            didMergeEarlySessions
-        ) {
-            updateBaseOnMsgList()
+        const pinned = pinnedSessionIds(settingsStore.sysConfig.top_info, authStore.loginInfo.uin)
+        for (const item of list) {
+            const id = getSessionId(item)
+            if (!pinned.has(id)) continue
+            contactStore.baseOnMsgList.set(id, item)
+            updateLastestHistory(item)
         }
-        // 刷新置顶列表
-        const info = settingsStore.sysConfig.top_info as {
-            [key: string]: number[]
-        } | null
-        if (info != null) {
-            const topList = info[authStore.loginInfo.uin]
-            if (topList !== undefined) {
-                list.forEach((item) => {
-                    const id = Number(
-                        item.user_id ? item.user_id : item.group_id,
-                    )
-                    if (topList.indexOf(id) >= 0) {
-                        item.always_top = true
-                        // 判断它在不在消息列表里
-                        if (contactStore.baseOnMsgList.get(id) == undefined) {
-                            contactStore.baseOnMsgList.set(id, item)
-                            // 给它获取一下最新的一条消息
-                            // 给置顶的用户刷新最新一条的消息用于显示
-                            contactStore.userList.forEach((item) => {
-                                if (item.always_top) {
-                                    updateLastestHistory(item)
-                                }
-                            })
-                        }
-                    }
-                })
-            }
-        }
+        updateBaseOnMsgList()
         // 更新菜单
         updateMenu({
             parent: 'account',
@@ -1755,7 +1665,7 @@ function updateSavedHistoryPreview() {
     const chatStore = useChatStore()
     const contactStore = useContactStore()
     const last = chatStore.messageList[chatStore.messageList.length - 1]
-    if (!last) return
+    if (!last || last.sub_type === 'poke') return
     const user = contactStore.userList.find(item => item.group_id == chatStore.chatInfo.show.id || item.user_id == chatStore.chatInfo.show.id)
     const sessionId = Number(chatStore.chatInfo.show.id)
     const session = contactStore.baseOnMsgList.get(sessionId) ?? user

@@ -202,7 +202,8 @@
     import { PopInfo, PopType } from '@renderer/function/base'
     import { library } from '@fortawesome/fontawesome-svg-core'
     import { login as loginInfo } from '@renderer/function/connect'
-    import { canGroupNotice, getShowName } from '@renderer/function/utils/msgUtil'
+    import { canGroupNotice, getShowName, updateBaseOnMsgList } from '@renderer/function/utils/msgUtil'
+    import { getSessionId, pinnedSessionIds } from '@renderer/function/utils/sessionUtil'
 
     import {
         faThumbTack,
@@ -235,9 +236,8 @@
         loadHistory: [data: any]
     }>()
 
-    type MessageMenuTarget = (UserFriendElem & UserGroupElem) | { user_id: number }
     type MessageMenuApi = MenuApi & {
-        select?: MessageMenuTarget
+        select?: (UserFriendElem & UserGroupElem) | { user_id: -10000, system: true }
     }
 
     const trRead = ref(false)
@@ -314,7 +314,7 @@
         showMenu.value = false
         info.list = ['clear_system_notice']
         listMenu.value = info
-        menu.select = { user_id: -10000 }
+        menu.select = { user_id: -10000, system: true }
     }
 
     /**
@@ -387,25 +387,11 @@
      * 清空消息列表
      */
     function cleanList() {
-        // 刷新置顶列表
-        const info = settingsStore.sysConfig.top_info as {
-            [key: string]: number[]
-        } | null
-        contactStore.baseOnMsgList = new Map()
-        if (info != null) {
-            const topList = info[authStore.loginInfo.uin]
-            if (topList !== undefined) {
-                contactStore.userList.forEach((item) => {
-                    const id = Number(
-                        item.user_id ? item.user_id : item.group_id,
-                    )
-                    if (topList.indexOf(id) >= 0) {
-                        item.always_top = true
-                        contactStore.baseOnMsgList.set(id, item)
-                    }
-                })
-            }
+        const pinned = pinnedSessionIds(settingsStore.sysConfig.top_info, authStore.loginInfo.uin)
+        for (const id of contactStore.baseOnMsgList.keys()) {
+            if (!pinned.has(Number(id))) contactStore.baseOnMsgList.delete(id)
         }
+        updateBaseOnMsgList()
         // 刷新 favicon
         refreshFavicon()
     }
@@ -436,7 +422,7 @@
         }
 
         const item = menu.select
-        if (!item || !('new_msg' in item)) {
+        if (!item || 'system' in item || getSessionId(item) <= 0) {
             menu.select = undefined
             return
         }
@@ -483,47 +469,19 @@
      * @param item 菜单选中项
      * @param value 是否置顶
      */
-    function saveTop(item: any, value: boolean) {
-        const id = authStore.loginInfo.uin
-        const upId = item.user_id ? item.user_id : item.group_id
-        // 完整的设置 JSON
-        let topInfo = settingsStore.sysConfig.top_info as {
-            [key: string]: number[]
-        }
-        if (topInfo == null || typeof topInfo !== 'object') {
-            topInfo = {}
-        }
-        // 本人的置顶信息
-        let topList = topInfo[id]
-        // 操作
-        if (value) {
-            if (topList) {
-                if (topList.indexOf(props.chat.show.id) < 0) {
-                    topList.push(upId)
-                }
-            } else {
-                topList = [upId]
-            }
-        } else {
-            if (topList) {
-                topList.splice(topList.indexOf(upId), 1)
-            }
-        }
-        // 刷新设置
-        if (topList) {
-            topInfo[id] = topList
-            Option.save('top_info', topInfo)
-        }
-        // 为消息列表内的对象刷新置顶标志
-        item.always_top = value
-        // 刷新群收纳盒
-        if(item.group_id && settingsStore.sysConfig.bubble_sort_user) {
-            if(value) {
-                showGroupAssist.value = false
-            } else {
-                showGroupAssist.value = true
-            }
-        }
+    function saveTop(item: UserFriendElem & UserGroupElem, value: boolean) {
+        const account = authStore.loginInfo.uin
+        const id = getSessionId(item)
+        const current = settingsStore.sysConfig.top_info
+        const pinned = pinnedSessionIds(current, account)
+        if (value) pinned.add(id)
+        else pinned.delete(id)
+        const topInfo = { ...current, [account]: [...pinned] }
+        settingsStore.sysConfig.top_info = topInfo
+        Option.save('top_info', topInfo)
+        if (value && !contactStore.baseOnMsgList.has(id)) contactStore.baseOnMsgList.set(id, item)
+        updateBaseOnMsgList()
+        if (value) showGroupAssist.value = false
     }
 
     /**

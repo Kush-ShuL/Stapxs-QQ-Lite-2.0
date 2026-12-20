@@ -40,9 +40,13 @@
             <span>{{ $t('这条消息迷失在虚空里了') }}</span>
             <div />
         </div>
-        <div v-else-if="data.sub_type === 'poke'"
-            class="note-notify note-base"
-            v-html="data.str + '<div class=\'space\'</div>'" />
+        <div v-else-if="data.sub_type === 'poke'" ref="pokeNotice" class="note-notify note-base">
+            <template v-for="(part, index) in pokeParts" :key="index">
+                <span v-if="part.type === 'qq'">{{ part.text }}</span>
+                <img v-else-if="part.type === 'img'" :src="part.text" alt="">
+                <template v-else>{{ part.text }}</template>
+            </template>
+        </div>
         <div v-else-if="data.sub_type === 'time' && data.time != undefined"
             class="note-time note-base">
             <a>{{ Intl.DateTimeFormat(
@@ -55,7 +59,7 @@
 </template>
 
 <script setup lang="ts">
-    import { ref, onMounted } from 'vue'
+    import { computed, ref, onMounted } from 'vue'
     import { i18n } from '@renderer/main'
     import { useAuthStore } from '@renderer/state/auth'
     import { useChatStore } from '@renderer/state/chat'
@@ -63,7 +67,6 @@
         getTimeConfig,
         getTrueLang,
     } from '@renderer/function/utils/systemUtil'
-    import { pokeAnime } from '@renderer/function/utils/msgUtil'
     import { backend } from '@renderer/runtime/backend'
 
     const $t = i18n.global.t
@@ -77,23 +80,38 @@
     defineEmits(['reedit'])
 
     const trueLang = getTrueLang()
-    const info = ref(props.data) as { [key: string]: any }
+    const pokeNotice = ref<HTMLElement>()
+    const pokeParts = computed(() => {
+        const { user_id, target_id, raw_info, action, action_img_url, suffix } = props.data
+        const ids = [user_id, target_id]
+        const parts: { type: string, text: string }[] = []
+        const name = (id: number) => ({ type: 'qq', text: isMe(id) ? $t('你') : String(getName(id)) })
+        const image = (url?: string) => {
+            if (url && /^https?:\/\//i.test(url)) parts.push({ type: 'img', text: backend.proxyUrl(url, true) })
+        }
+        if (Array.isArray(raw_info) && raw_info.filter(part => part?.type === 'qq').length === 2) {
+            let index = 0
+            for (const part of raw_info) {
+                if (part?.type === 'qq') parts.push(name(ids[index++]))
+                else if (part?.type === 'img') image(part.src)
+                else if (part?.type === 'nor') parts.push({ type: 'text', text: part.txt })
+            }
+        } else {
+            parts.push(name(user_id), { type: 'text', text: action || $t('戳了戳') })
+            image(action_img_url)
+            parts.push(name(target_id), { type: 'text', text: suffix || '' })
+        }
+        return parts
+    })
 
     function isMe(id: number) {
         return String(authStore.loginInfo.uin) === String(id)
     }
 
     function getName(id: number) {
-        if (chatStore.chatInfo.show.type !== 'group') return chatStore.chatInfo.show.name
-        const back = chatStore.chatInfo.info.group_members.filter(
-            (item) => {
-                return item.user_id === id
-            },
-        )
-        if (back.length === 1) {
-            return back[0].card === '' || back[0].card == null? back[0].nickname: back[0].card
-        }
-        return id
+        if (chatStore.chatInfo.show.type !== 'group') return chatStore.chatInfo.show.name || id
+        const member = chatStore.chatInfo.info.group_members.find(item => String(item.user_id) === String(id))
+        return member?.card || member?.nickname || id
     }
 
     function fTime(time: number) {
@@ -119,23 +137,13 @@
         return back
     }
 
-    onMounted(async () => {
-        let windowInfo = null as {
-            x: number
-            y: number
-            width: number
-            height: number
-        } | null
-        windowInfo = await backend.call(undefined, 'win:getWindowInfo', true)
-        // poke 通知创建对应的动画
-        // PS：只有最后一条 poke 通知会触发动画，避免反复触发动画
-        if (info.value.sub_type === 'poke' && info.value.pokeMe &&
-            info.value == chatStore.messageList[chatStore.messageList.length - 1]) {
-                let item = document.getElementById('app')
-                if (backend.isDesktop()) {
-                    item = document.getElementById('notice-' + props.id)?.getElementsByClassName('space')[0] as HTMLElement
-                }
-                pokeAnime(item, windowInfo)
-        }
+    onMounted(() => {
+        if (!pokeNotice.value || !props.data.pokeMe || props.data !== chatStore.messageList.at(-1)) return
+        if (Date.now() - Number(props.data.time) * 1000 > 5000) return
+        pokeNotice.value.animate([
+            { transform: 'translateX(0)' }, { transform: 'translateX(-6px)' },
+            { transform: 'translateX(5px)' }, { transform: 'translateX(-3px)' },
+            { transform: 'translateX(0)' },
+        ], 360)
     })
 </script>
